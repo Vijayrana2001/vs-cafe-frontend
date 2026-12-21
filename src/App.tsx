@@ -1,0 +1,1681 @@
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  CircleHelp,
+  Clock3,
+  Coffee,
+  CreditCard,
+  Leaf,
+  LogIn,
+  LogOut,
+  LoaderCircle,
+  Menu as MenuIcon,
+  MessageCircle,
+  Minus,
+  Plus,
+  Printer,
+  QrCode,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  ShoppingBag,
+  X,
+} from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  Link,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
+import {
+  api,
+  connectToOrderHub,
+  getGuestAccessToken,
+  getAccessToken,
+  getAuthClaims,
+  setAccessToken,
+  storeGuestAccessToken,
+  subscribeToCafe,
+  subscribeToOrder,
+} from "./api";
+import { appConfig } from "./config";
+import { openRazorpayCheckout } from "./razorpay";
+import type {
+  Cafe,
+  CafeHelpResponse,
+  CafeSettings,
+  CafeSummary,
+  CafeTable,
+  CafeTableContext,
+  MenuCategory,
+  MenuItem,
+  Order,
+  OrderStatus,
+  OrderStatusChanged,
+  PaymentProvider,
+  PaymentSession,
+} from "./types";
+
+type SiteState = {
+  cafe: Cafe | null;
+  categories: MenuCategory[];
+  loading: boolean;
+  error: string | null;
+  reload: () => void;
+};
+
+const SiteContext = createContext<SiteState | null>(null);
+
+type CartLine = { item: MenuItem; quantity: number };
+type CartState = {
+  lines: CartLine[];
+  count: number;
+  subtotal: number;
+  tableCode: string;
+  add: (item: MenuItem) => void;
+  decrement: (itemId: string) => void;
+  setTableCode: (code: string) => void;
+  clear: () => void;
+};
+
+const CartContext = createContext<CartState | null>(null);
+
+function useSite(): SiteState {
+  const context = useContext(SiteContext);
+  if (!context) throw new Error("useSite must be used inside SiteProvider");
+  return context;
+}
+
+function useCart(): CartState {
+  const context = useContext(CartContext);
+  if (!context) throw new Error("useCart must be used inside CartProvider");
+  return context;
+}
+
+function SiteProvider({ children }: { children: ReactNode }) {
+  const location = useLocation();
+  const slugMatch = location.pathname.match(/^\/order\/([^/]+)/);
+  const slug = slugMatch ? decodeURIComponent(slugMatch[1]) : appConfig.defaultCafeSlug;
+  const [cafe, setCafe] = useState<Cafe | null>(null);
+  const [categories, setCategories] = useState<MenuCategory[]>([]);
+  const [loading, setLoading] = useState(Boolean(slug));
+  const [error, setError] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const reload = useCallback(() => setRefreshKey((key) => key + 1), []);
+
+  useEffect(() => {
+    let active = true;
+    if (!slug) {
+      setCafe(null);
+      setCategories([]);
+      setLoading(false);
+      setError("Set VITE_DEFAULT_CAFE_SLUG or open a cafe-specific QR link.");
+      return () => {
+        active = false;
+      };
+    }
+
+    setLoading(true);
+    setError(null);
+    Promise.all([api.getCafe(slug), api.getMenu(slug)])
+      .then(([nextCafe, menu]) => {
+        if (!active) return;
+        setCafe(nextCafe);
+        setCategories(menu.categories);
+      })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        setCafe(null);
+        setCategories([]);
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "The cafe menu could not be loaded.",
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [slug, refreshKey]);
+
+  const value = useMemo(
+    () => ({ cafe, categories, loading, error, reload }),
+    [cafe, categories, loading, error, reload],
+  );
+  return <SiteContext.Provider value={value}>{children}</SiteContext.Provider>;
+}
+
+function CartProvider({ children }: { children: ReactNode }) {
+  const [lines, setLines] = useState<CartLine[]>([]);
+  const [tableCode, setTableCode] = useState("");
+  const add = useCallback((item: MenuItem) => {
+    setLines((current) => {
+      const existing = current.find((line) => line.item.id === item.id);
+      if (existing) {
+        return current.map((line) =>
+          line.item.id === item.id ? { ...line, quantity: line.quantity + 1 } : line,
+        );
+      }
+      return [...current, { item, quantity: 1 }];
+    });
+  }, []);
+  const decrement = useCallback((itemId: string) => {
+    setLines((current) =>
+      current
+        .map((line) =>
+          line.item.id === itemId ? { ...line, quantity: line.quantity - 1 } : line,
+        )
+        .filter((line) => line.quantity > 0),
+    );
+  }, []);
+  const clear = useCallback(() => {
+    setLines([]);
+    setTableCode("");
+  }, []);
+  const value = useMemo(
+    () => ({
+      lines,
+      count: lines.reduce((total, line) => total + line.quantity, 0),
+      subtotal: lines.reduce(
+        (total, line) => total + line.item.price * line.quantity,
+        0,
+      ),
+      tableCode,
+      add,
+      decrement,
+      setTableCode,
+      clear,
+    }),
+    [lines, tableCode, add, decrement, setTableCode, clear],
+  );
+  return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
+}
+
+function money(amount: number, currency?: string): string {
+  try {
+    if (!currency) return new Intl.NumberFormat().format(amount);
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 0,
+    }).format(amount);
+  } catch {
+    return currency ? `${currency} ${amount.toFixed(2)}` : amount.toFixed(2);
+  }
+}
+
+function App() {
+  return (
+    <SiteProvider>
+      <CartProvider>
+        <AppFrame />
+      </CartProvider>
+    </SiteProvider>
+  );
+}
+
+function AppFrame() {
+  const { cafe, loading, error } = useSite();
+  useEffect(() => {
+    document.title = cafe?.name ? `${cafe.name} — Cafe ordering` : "Cafe ordering";
+  }, [cafe?.name]);
+  return (
+    <>
+      <Header />
+      {error && (
+        <div className="connection-strip" role="status">
+          <span>
+            <span className="connection-dot" /> Menu service unavailable
+          </span>
+          <span className="strip-detail">
+            {loading ? "Connecting…" : "Connect the backend to load this cafe’s menu."}
+          </span>
+        </div>
+      )}
+      <main>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/menu" element={<MenuPage />} />
+          <Route path="/order/:cafeSlug" element={<MenuPage scanMode />} />
+          <Route path="/checkout" element={<CheckoutPage />} />
+          <Route path="/track/:orderId?" element={<OrderTrackingPage />} />
+          <Route path="/staff/login" element={<StaffLoginPage />} />
+          <Route path="/manager" element={<ManagerPage />} />
+          <Route path="/admin" element={<AdminPage />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+      </main>
+      <Footer cafe={cafe} />
+      <HelpWidget />
+    </>
+  );
+}
+
+function Header() {
+  const { cafe } = useSite();
+  const { count } = useCart();
+  const navigate = useNavigate();
+  const signedInRole = getAuthClaims()?.role;
+  const workspacePath = signedInRole?.toLowerCase() === "manager"
+    ? "/manager"
+    : signedInRole?.toLowerCase() === "superadmin" || signedInRole?.toLowerCase() === "super_admin"
+      ? "/admin"
+      : null;
+  const isSignedIn = Boolean(getAccessToken());
+  const [open, setOpen] = useState(false);
+  const brand = cafe?.name ?? "Cafe";
+  return (
+    <header className="site-header">
+      <div className="header-inner">
+        <Link className="brand" to="/" aria-label={`${brand} home`}>
+          <span className="brand-mark">
+            {mediaUrl(cafe?.logoUrl) ? (
+              <img className="brand-logo" src={mediaUrl(cafe?.logoUrl) ?? undefined} alt="" />
+            ) : (
+              <Coffee size={18} strokeWidth={1.8} />
+            )}
+          </span>
+          <span>{brand}</span>
+          <span className="brand-period">.</span>
+        </Link>
+        <button
+          className="mobile-menu-button"
+          type="button"
+          aria-label={open ? "Close menu" : "Open menu"}
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? <X size={21} /> : <MenuIcon size={21} />}
+        </button>
+        <nav className={open ? "main-nav is-open" : "main-nav"}>
+          <Link onClick={() => setOpen(false)} to="/menu">Our menu</Link>
+          <a onClick={() => setOpen(false)} href="/#story">Our story</a>
+          <Link onClick={() => setOpen(false)} to="/manager">For the team</Link>
+        </nav>
+        <div className="header-actions">
+          <Link className="header-track" to="/track">
+            Track order <ArrowUpRight size={14} />
+          </Link>
+          {isSignedIn ? (
+            <>
+              {workspacePath && <Link className="header-staff-action" to={workspacePath}>Workspace</Link>}
+              <button className="header-staff-action" onClick={() => { setAccessToken(null); navigate("/"); }}>
+                <LogOut size={14} /> Sign out
+              </button>
+            </>
+          ) : (
+            <Link className="header-staff-action" to="/staff/login">
+              <LogIn size={14} /> Staff
+            </Link>
+          )}
+          <Link className="cart-button" to="/checkout" aria-label={`Cart with ${count} items`}>
+            <ShoppingBag size={17} />
+            <span>Bag</span>
+            <span className="cart-count">{count}</span>
+          </Link>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function HomePage() {
+  const { cafe, categories, loading } = useSite();
+  const navigate = useNavigate();
+  const slug = cafe?.slug ?? appConfig.defaultCafeSlug;
+  const menuItems = categories.flatMap((category) => category.items);
+  const featured = menuItems.slice(0, 3);
+  const cafeImage =
+    mediaUrl(cafe?.coverImageUrl) ??
+    menuItems.map((item) => mediaUrl(item.imageUrl)).find(Boolean) ??
+    null;
+  const storyImage =
+    menuItems
+      .map((item) => mediaUrl(item.imageUrl))
+      .find((url) => url && url !== cafeImage) ??
+    cafeImage;
+
+  return (
+    <>
+      <section className="hero">
+        <div className="hero-backdrop">{cafeImage && <img src={cafeImage} alt="" />}</div>
+        <div className="hero-content">
+          <div className="eyebrow eyebrow-light"><span className="eyebrow-line" /> Cafe menu & ordering</div>
+          <h1>{cafe?.name ?? "Cafe"}<br /><em>menu & ordering</em></h1>
+          {(cafe?.promotionalText || cafe?.description) && <p>{cafe.promotionalText || cafe.description}</p>}
+          <div className="hero-actions">
+            <button className="button button-cream" disabled={!slug} onClick={() => navigate(`/order/${slug}`)}>
+              Browse the menu <ArrowRight size={16} />
+            </button>
+            <a className="text-link light-link" href="#signature">Explore menu items <ArrowDown size={15} /></a>
+          </div>
+        </div>
+      </section>
+
+      <section className="intro-section section-wrap">
+        <div className="intro-kicker">Cafe information</div>
+        <div className="intro-copy">
+          <h2>{cafe?.name ?? "Cafe"}<br /><em>menu & details.</em></h2>
+          <div>
+            {cafe?.description && <p>{cafe.description}</p>}
+            <p>Browse the current menu, choose what you’d like, and follow your order as the team prepares it.</p>
+            <a className="text-link" href="#story">Cafe details <ArrowRight size={15} /></a>
+          </div>
+        </div>
+      </section>
+
+      <section className="signature-section" id="signature">
+        <div className="section-wrap">
+          <div className="section-heading">
+            <div>
+              <div className="eyebrow"><span className="eyebrow-line" /> From the current menu</div>
+              <h2>Explore the<br /><em>menu.</em></h2>
+            </div>
+            <Link className="text-link desktop-only" to="/menu">See everything <ArrowRight size={15} /></Link>
+          </div>
+          {loading ? (
+            <LoadingCard label="Finding the menu" />
+          ) : featured.length ? (
+            <div className="featured-grid">
+              {featured.map((item, index) => (
+                <article className={`featured-card featured-card-${index + 1}`} key={item.id}>
+                  <div className={mediaUrl(item.imageUrl) ? "featured-image" : "featured-image image-placeholder"}>
+                    {mediaUrl(item.imageUrl) && <img src={mediaUrl(item.imageUrl) ?? undefined} alt="" loading="lazy" />}
+                    <span className="featured-number">0{index + 1}</span>
+                  </div>
+                  <div className="featured-meta">
+                    <div><h3>{item.name}</h3><p>{item.description}</p></div>
+                    <span>{money(item.price, cafe?.currency)}</span>
+                  </div>
+                  <Link className="card-link" to="/menu" aria-label={`Explore ${item.name}`}>
+                    <ArrowUpRight size={18} />
+                  </Link>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="empty-menu">
+              <Coffee size={24} />
+              <p>The menu will appear here once the cafe service is connected.</p>
+              <Link className="text-link" to="/menu">Open menu <ArrowRight size={15} /></Link>
+            </div>
+          )}
+          <Link className="text-link mobile-only" to="/menu">See everything <ArrowRight size={15} /></Link>
+        </div>
+      </section>
+
+      <section className="order-feature">
+        <div className="order-feature-image">{cafeImage && <img src={cafeImage} alt="" loading="lazy" />}</div>
+        <div className="order-feature-copy">
+          <div className="eyebrow eyebrow-light"><span className="eyebrow-line" /> Table ordering</div>
+          <h2>Order from<br /><em>your table.</em></h2>
+          <p>Scan the cafe QR code to link a table to your order. Track status and the estimated ready time as the cafe team updates it.</p>
+          <button className="button button-cream" disabled={!slug} onClick={() => navigate(`/order/${slug}`)}>
+            Start an order <ArrowRight size={16} />
+          </button>
+          <div className="feature-mini"><QrCode size={16} /> Scan at the cafe to add your table</div>
+        </div>
+      </section>
+
+      <section className="story-section section-wrap" id="story">
+        <div className="story-photo">
+          {storyImage && <img src={storyImage} alt="" loading="lazy" />}
+          <div className="story-photo-caption"><span>01</span> Cafe image</div>
+        </div>
+        <div className="story-copy">
+          <div className="eyebrow"><span className="eyebrow-line" /> About this cafe</div>
+          <h2>{cafe?.name ?? "Cafe"}<br /><em>details.</em></h2>
+          {cafe?.description && <p>{cafe.description}</p>}
+          <Link className="text-link" to="/menu">View the menu <ArrowRight size={15} /></Link>
+        </div>
+      </section>
+
+      <section className="closing-cta">
+        {cafeImage && <img className="closing-cta-image" src={cafeImage} alt="" loading="lazy" />}
+        <div className="eyebrow eyebrow-light"><span className="eyebrow-line" /> Start an order</div>
+        <h2>{cafe?.promotionalText ? <em>{cafe.promotionalText}</em> : <>Ready to <em>order?</em></>}</h2>
+        {slug && <Link to={`/order/${slug}`} className="button button-cream">Browse and order <ArrowRight size={16} /></Link>}
+      </section>
+    </>
+  );
+}
+
+function MenuPage({ scanMode = false }: { scanMode?: boolean }) {
+  const { cafe, categories, loading, error, reload } = useSite();
+  const cart = useCart();
+  const [searchParams] = useSearchParams();
+  const tableCode = searchParams.get("table")?.trim() ?? "";
+  const [activeCategory, setActiveCategory] = useState("all");
+  const [addedId, setAddedId] = useState<string | null>(null);
+  const [verifiedTable, setVerifiedTable] = useState<CafeTableContext | null>(null);
+  const [tableLoading, setTableLoading] = useState(false);
+  const [tableError, setTableError] = useState<string | null>(null);
+  const visibleCategories =
+    activeCategory === "all"
+      ? categories
+      : categories.filter((category) => category.id === activeCategory);
+
+  useEffect(() => {
+    if (!scanMode) return;
+    let active = true;
+    setVerifiedTable(null);
+    setTableError(null);
+    cart.setTableCode("");
+    if (!tableCode || !cafe) {
+      setTableLoading(false);
+      return () => { active = false; };
+    }
+
+    setTableLoading(true);
+    void api.getTableContext(cafe.slug, tableCode)
+      .then((table) => {
+        if (!active) return;
+        if (
+          table.cafeId !== cafe.cafeId ||
+          table.cafeSlug !== cafe.slug ||
+          table.tableCode !== tableCode
+        ) {
+          throw new Error("This QR code does not belong to the selected cafe.");
+        }
+        setVerifiedTable(table);
+        cart.setTableCode(table.tableCode);
+      })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        cart.setTableCode("");
+        setTableError(cause instanceof Error ? cause.message : "Could not verify this table QR.");
+      })
+      .finally(() => {
+        if (active) setTableLoading(false);
+      });
+    return () => { active = false; };
+  }, [cafe, cart.setTableCode, scanMode, tableCode]);
+
+  function addToBag(item: MenuItem) {
+    cart.add(item);
+    setAddedId(item.id);
+    window.setTimeout(() => setAddedId(null), 1200);
+  }
+
+  return (
+    <div className="menu-page section-wrap">
+      <div className="menu-top">
+        <div>
+          <div className="eyebrow"><span className="eyebrow-line" /> The good stuff</div>
+          <h1>Our <em>menu.</em></h1>
+          <p className="menu-lede">Menu items, pricing, and availability are provided by the cafe.</p>
+        </div>
+        {cart.count > 0 && (
+          <Link className="button button-dark" to="/checkout">
+            Your bag · {cart.count} <ArrowRight size={16} />
+          </Link>
+        )}
+      </div>
+      {scanMode && (
+        <div className="table-banner">
+          <span className="table-banner-icon"><QrCode size={18} /></span>
+          <div>
+            <b>{tableLoading ? "Verifying table QR…" : verifiedTable ? `Table ${verifiedTable.tableNumber}` : tableCode ? "Table QR unavailable" : "Order for here or to go"}</b>
+            <small>{tableLoading ? "Checking this code with the cafe." : tableError ?? (verifiedTable ? "Your verified table is attached to this order." : "Scan the QR at your table to link it to your order.")}</small>
+          </div>
+          {verifiedTable && <Check size={17} className="table-check" />}
+        </div>
+      )}
+      <div className="menu-filter" aria-label="Menu categories">
+        <button className={activeCategory === "all" ? "filter-chip active" : "filter-chip"} onClick={() => setActiveCategory("all")}>Everything</button>
+        {categories.map((category) => (
+          <button
+            className={activeCategory === category.id ? "filter-chip active" : "filter-chip"}
+            key={category.id}
+            onClick={() => setActiveCategory(category.id)}
+          >
+            {category.name}
+          </button>
+        ))}
+      </div>
+      {loading ? (
+        <LoadingCard label="Brewing up the menu" />
+      ) : error ? (
+        <ErrorCard message={error} onRetry={reload} />
+      ) : visibleCategories.length === 0 ? (
+        <div className="empty-menu"><Coffee size={24} /><p>Nothing on the menu just yet. Please check back soon.</p></div>
+      ) : (
+        <div className="menu-groups">
+          {visibleCategories.map((category) => (
+            <section className="menu-group" key={category.id}>
+              <div className="menu-group-heading">
+                <div><span className="menu-count">{String(category.items.length).padStart(2, "0")} PICKS</span><h2>{category.name}</h2></div>
+                <span>Available from the cafe</span>
+              </div>
+              <div className="menu-items">
+                {category.items.map((item) => (
+                  <article className="menu-item" key={item.id}>
+                    <div className={mediaUrl(item.imageUrl) ? "menu-item-photo" : "menu-item-photo image-placeholder"}>
+                      {mediaUrl(item.imageUrl) && <img src={mediaUrl(item.imageUrl) ?? undefined} alt="" loading="lazy" />}
+                    </div>
+                    <div className="menu-item-info">
+                      <div className="menu-item-title"><h3>{item.name}</h3><span>{money(item.price, cafe?.currency)}</span></div>
+                      <p>{item.description}</p>
+                      <div className="menu-item-bottom">
+                        <span className={item.isAvailable ? "availability" : "availability unavailable"}>
+                          <span /> {item.isAvailable ? "Available today" : "Sold out"}
+                        </span>
+                        <button
+                          className="add-button"
+                          disabled={!item.isAvailable || (scanMode && Boolean(tableCode) && (!verifiedTable || tableLoading))}
+                          onClick={() => addToBag(item)}
+                          aria-label={`Add ${item.name} to bag`}
+                        >
+                          {addedId === item.id ? <><Check size={15} /> Added</> : <><Plus size={15} /> Add</>}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+      <div className="menu-footnote"><Leaf size={15} /> Have an allergy or a question? Our team is happy to help in person.</div>
+    </div>
+  );
+}
+
+function CheckoutPage() {
+  const { cafe } = useSite();
+  const cart = useCart();
+  const navigate = useNavigate();
+  const tableCode = cart.tableCode;
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [notes, setNotes] = useState("");
+  const [provider, setProvider] = useState<"Counter" | PaymentProvider>("Counter");
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [createdOrderId, setCreatedOrderId] = useState<string | null>(null);
+  const [paymentSession, setPaymentSession] = useState<PaymentSession | null>(null);
+
+  async function startOnlinePayment(orderId: string, selectedProvider: PaymentProvider) {
+    setWorking(true);
+    setError(null);
+    try {
+      const payment = paymentSession?.provider === selectedProvider
+        ? paymentSession
+        : await api.createPaymentSession(
+            orderId,
+            selectedProvider,
+            getGuestAccessToken(orderId) ?? undefined,
+          );
+      if (payment.provider !== selectedProvider) {
+        throw new Error("The payment service returned a different provider than requested.");
+      }
+      setPaymentSession(payment);
+      if (selectedProvider === "Stripe") {
+        if (!payment.checkoutUrl) {
+          throw new Error("The payment service did not return a Stripe checkout link.");
+        }
+        const checkout = new URL(payment.checkoutUrl);
+        if (checkout.protocol !== "https:") {
+          throw new Error("The payment service returned an invalid checkout link.");
+        }
+        cart.clear();
+        window.location.assign(checkout.toString());
+        return;
+      }
+
+      if (!payment.publicKey || !payment.sessionId) {
+        throw new Error("The payment service did not return the required Razorpay checkout details.");
+      }
+      if (!Number.isSafeInteger(payment.amount) || payment.amount <= 0) {
+        throw new Error("The payment service returned an invalid payment amount.");
+      }
+      await openRazorpayCheckout({
+        key: payment.publicKey,
+        amount: payment.amount,
+        currency: payment.currency,
+        name: cafe?.name ?? "",
+        description: `Order ${orderId}`,
+        order_id: payment.sessionId,
+        prefill: {
+          name: name.trim() || undefined,
+          contact: phone.trim() || undefined,
+        },
+        handler: () => {
+          cart.clear();
+          navigate(`/track/${encodeURIComponent(orderId)}`);
+        },
+        modal: {
+          ondismiss: () => setError("Payment was not completed in the checkout window. Your order is still awaiting payment."),
+        },
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not open the payment service.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (createdOrderId) {
+      setError("This order was already created. Continue payment or use the tracking link below.");
+      return;
+    }
+    if (!cafe) {
+      setError("Cafe details are not available. Please reconnect and try again.");
+      return;
+    }
+    if (!cart.lines.length) return;
+    setWorking(true);
+    setError(null);
+    let submittedOrderId: string | null = null;
+    try {
+      const order = await api.createOrder(cafe.slug, {
+        tableCode: tableCode || undefined,
+        customerName: name.trim(),
+        customerPhone: phone.trim() || undefined,
+        notes: notes.trim() || undefined,
+        items: cart.lines.map(({ item, quantity }) => ({
+          menuItemId: item.id,
+          quantity,
+        })),
+      });
+      submittedOrderId = order.id;
+      if (order.guestAccessToken) {
+        storeGuestAccessToken(order.id, order.guestAccessToken, order.guestTokenExpiresAt);
+      }
+      setCreatedOrderId(order.id);
+      if (provider === "Counter") {
+        cart.clear();
+        navigate(`/track/${encodeURIComponent(order.id)}`);
+        return;
+      }
+      setWorking(false);
+      await startOnlinePayment(order.id, provider);
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? `${cause.message}${submittedOrderId ? ` Your order reference is ${submittedOrderId}.` : ""}`
+          : "We could not place this order. Please try again.",
+      );
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  if (!cart.lines.length && !createdOrderId) {
+    return (
+      <div className="empty-state section-wrap">
+        <span className="empty-state-mark"><ShoppingBag size={25} /></span>
+        <div className="eyebrow"><span className="eyebrow-line" /> Ready when you are</div>
+        <h1>Your bag is <em>waiting.</em></h1>
+        <p>Pick something lovely from the menu and we’ll take it from there.</p>
+        <Link className="button button-dark" to="/menu">Browse the menu <ArrowRight size={16} /></Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="checkout-page section-wrap">
+      <Link to="/menu" className="back-link"><ArrowLeft size={15} /> Back to menu</Link>
+      <div className="checkout-layout">
+        <section>
+          <div className="eyebrow"><span className="eyebrow-line" /> Nearly there</div>
+          <h1>Make it <em>yours.</em></h1>
+          <p className="checkout-lede">A few details, then your good day is in motion.</p>
+          <form className="checkout-form" onSubmit={submit}>
+            <div className="form-section-title"><span>01</span><h2>Your details</h2></div>
+            <label className="field-label">Name for the order
+              <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={80} placeholder="How should we call you?" />
+            </label>
+            <label className="field-label">Phone <span className="optional-label">optional</span>
+              <input value={phone} onChange={(event) => setPhone(event.target.value)} type="tel" maxLength={32} placeholder="For order updates" />
+            </label>
+            <label className="field-label">A note for our team <span className="optional-label">optional</span>
+              <textarea value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={500} placeholder="Anything we should know?" rows={3} />
+            </label>
+            {tableCode && <div className="checkout-table"><QrCode size={16} /> Ordering for table <b>{tableCode}</b></div>}
+
+            <div className="form-section-title payment-title"><span>02</span><h2>How would you like to pay?</h2></div>
+            <div className="payment-options">
+              <label className={provider === "Counter" ? "payment-option selected" : "payment-option"}>
+                <input type="radio" name="payment" value="Counter" checked={provider === "Counter"} onChange={() => setProvider("Counter")} disabled={Boolean(createdOrderId)} />
+                <span className="payment-icon"><Coffee size={18} /></span>
+                <span><b>At the counter</b><small>Pay when you collect</small></span>
+                {provider === "Counter" && <CheckCircle2 size={17} className="payment-check" />}
+              </label>
+              <label className={provider === "Razorpay" ? "payment-option selected" : "payment-option"}>
+                <input type="radio" name="payment" value="Razorpay" checked={provider === "Razorpay"} onChange={() => setProvider("Razorpay")} disabled={Boolean(createdOrderId)} />
+                <span className="payment-icon"><CreditCard size={18} /></span>
+                <span><b>Razorpay</b><small>Secure online checkout</small></span>
+                {provider === "Razorpay" && <CheckCircle2 size={17} className="payment-check" />}
+              </label>
+              <label className={provider === "Stripe" ? "payment-option selected" : "payment-option"}>
+                <input type="radio" name="payment" value="Stripe" checked={provider === "Stripe"} onChange={() => setProvider("Stripe")} disabled={Boolean(createdOrderId)} />
+                <span className="payment-icon"><ShieldCheck size={18} /></span>
+                <span><b>Stripe</b><small>Secure online checkout</small></span>
+                {provider === "Stripe" && <CheckCircle2 size={17} className="payment-check" />}
+              </label>
+            </div>
+            {error && <div className="form-error" role="alert">{error}</div>}
+            <button className="button button-dark checkout-submit" disabled={working || !cafe || Boolean(createdOrderId)}>
+              {working ? <><LoaderCircle className="spin" size={17} /> Placing your order…</> : <>Place your order <ArrowRight size={16} /></>}
+            </button>
+            {createdOrderId && provider !== "Counter" && (
+              <button
+                type="button"
+                className="text-link created-order-link"
+                disabled={working}
+                onClick={() => void startOnlinePayment(createdOrderId, provider)}
+              >
+                {working ? "Opening secure checkout…" : paymentSession ? "Continue secure payment" : "Retry secure payment"} <ArrowRight size={15} />
+              </button>
+            )}
+            {createdOrderId && <Link className="text-link created-order-link" to={`/track/${encodeURIComponent(createdOrderId)}`}>Track your created order <ArrowRight size={15} /></Link>}
+            <p className="checkout-legal"><ShieldCheck size={14} /> Online payments are completed by the selected provider. Card details never reach this page.</p>
+          </form>
+        </section>
+        <aside className="order-summary">
+          <div className="summary-head"><span>Your little lineup</span><span>{cart.count} items</span></div>
+          <div className="summary-lines">
+            {cart.lines.map(({ item, quantity }) => (
+              <div className="summary-line" key={item.id}>
+                <div><b>{item.name}</b><small>{money(item.price, cafe?.currency)} each</small></div>
+                <div className="quantity-control">
+                  <button type="button" onClick={() => cart.decrement(item.id)} aria-label={`Remove one ${item.name}`}><Minus size={13} /></button>
+                  <span>{quantity}</span>
+                  <button type="button" onClick={() => cart.add(item)} aria-label={`Add one ${item.name}`}><Plus size={13} /></button>
+                </div>
+                <strong>{money(item.price * quantity, cafe?.currency)}</strong>
+              </div>
+            ))}
+          </div>
+          <div className="summary-total"><span>Subtotal</span><b>{money(cart.subtotal, cafe?.currency)}</b></div>
+          <p className="summary-note">Any applicable taxes or fees are confirmed by the cafe before payment.</p>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+const statusSteps: { status: OrderStatus; title: string; caption: string }[] = [
+  { status: "Placed", title: "Order received", caption: "We’ve got your order." },
+  { status: "Preparing", title: "Being made with care", caption: "The kitchen is working on it." },
+  { status: "Ready", title: "Ready for you", caption: "Come on over when you’re ready." },
+  { status: "Completed", title: "Enjoy every bite", caption: "Thanks for spending time with us." },
+];
+
+function OrderTrackingPage() {
+  const { orderId } = useParams();
+  const [searchParams] = useSearchParams();
+  const trackingId = orderId ?? searchParams.get("id") ?? undefined;
+  const { cafe } = useSite();
+  const [order, setOrder] = useState<Order | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [connection, setConnection] = useState<"connecting" | "live" | "refresh">("connecting");
+
+  const loadOrder = useCallback(async () => {
+    if (!trackingId) return;
+    try {
+      const next = await api.getOrder(trackingId);
+      setOrder(next);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "We could not load this order.");
+    } finally {
+      setLoading(false);
+    }
+  }, [trackingId]);
+
+  useEffect(() => {
+    if (!trackingId) {
+      setLoading(false);
+      return;
+    }
+    void loadOrder();
+    const timer = window.setInterval(() => void loadOrder(), 30_000);
+    let disposed = false;
+    let connectionRef: Awaited<ReturnType<typeof connectToOrderHub>> | null = null;
+    void connectToOrderHub(getGuestAccessToken(trackingId))
+      .then(async (connection) => {
+        if (disposed) {
+          await connection.stop();
+          return;
+        }
+        connectionRef = connection;
+        await subscribeToOrder(connection, trackingId, (event) => {
+          setOrder((current) => current ? applyOrderEvent(current, event) : current);
+        });
+        setConnection("live");
+        connection.onreconnected(() => setConnection("live"));
+        connection.onclose(() => setConnection("refresh"));
+      })
+      .catch(() => setConnection("refresh"));
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      if (connectionRef) void connectionRef.stop();
+    };
+  }, [loadOrder, trackingId]);
+
+  if (!trackingId) {
+    return <TrackLookupPage />;
+  }
+
+  const currentStep = order ? statusSteps.findIndex((step) => step.status === order.status) : -1;
+  const isTerminal = order?.status === "Cancelled" || order?.status === "PaymentFailed";
+  const readyTime = order?.status === "Ready" ? order.updatedAt : order?.estimatedReadyAt;
+  return (
+    <div className="tracking-page section-wrap">
+      <Link to="/" className="back-link"><ArrowLeft size={15} /> Back to the cafe</Link>
+      <div className="tracking-heading">
+        <div className="eyebrow"><span className="eyebrow-line" /> A little update</div>
+        <h1>Your order,<br /><em>in good hands.</em></h1>
+        {order && <p className="order-reference">ORDER {order.orderNumber}</p>}
+      </div>
+      {loading ? <LoadingCard label="Finding your order" /> : error ? <ErrorCard message={error} onRetry={() => void loadOrder()} /> : order ? (
+        <div className="tracking-card">
+          <div className="tracking-card-top">
+            <div>
+              <span className="status-pill"><span /> {statusLabel(order.status)}</span>
+              <h2>{isTerminal ? statusLabel(order.status) : order.status === "PendingPayment" ? "Waiting for payment." : currentStep >= 2 ? "Lovely things, ready." : "It’s coming together."}</h2>
+              <p>{isTerminal ? "Please speak with our team if you need help with this order." : "We’ll keep this page up to date as your order moves along."}</p>
+            </div>
+            <div className="live-indicator">
+              <span className={connection === "live" ? "live-dot" : "live-dot is-muted"} />
+              {connection === "live" ? "Live updates" : "Auto-refreshing"}
+              <button onClick={() => void loadOrder()} aria-label="Refresh order status"><RefreshCw size={14} /></button>
+            </div>
+          </div>
+          {order.status === "Cancelled" || order.status === "PaymentFailed" ? (
+            <div className="terminal-message"><CircleHelp size={20} /><span>This order is {statusLabel(order.status).toLowerCase()}. Our team can help you with the next step.</span></div>
+          ) : (
+            <div className="status-timeline">
+              {statusSteps.map((step, index) => {
+                const done = index < currentStep;
+                const current = index === currentStep;
+                return (
+                  <div className={`timeline-step ${done ? "done" : ""} ${current ? "current" : ""}`} key={step.status}>
+                    <div className="timeline-marker">{done ? <Check size={14} /> : current ? <span className="timeline-pulse" /> : <span>{String(index + 1).padStart(2, "0")}</span>}</div>
+                    <div className="timeline-copy"><b>{step.title}</b><small>{step.caption}</small></div>
+                    {current && <span className="now-tag">YOU ARE HERE</span>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div className="eta-panel">
+            <div className="eta-icon"><Clock3 size={20} /></div>
+            <div><span>{order.status === "Ready" ? "Ready since" : "Estimated ready time"}</span><b>{readyTime ? formatTime(readyTime, cafe?.timeZone) : "The cafe is updating your estimate"}</b></div>
+            <small>{readyTime ? "Based on the latest update from the team" : "No estimate has been provided yet"}</small>
+          </div>
+          <div className="tracking-order-items">
+            <div className="summary-head"><span>What you ordered</span><span>{money(order.total, cafe?.currency)}</span></div>
+            {order.items.map((item, index) => (
+              <div className="tracking-item" key={`${item.menuItemId}-${index}`}><span>{String(item.quantity).padStart(2, "0")} × {item.name}</span><b>{money(item.lineTotal, cafe?.currency)}</b></div>
+            ))}
+            {order.tableNumber && <div className="tracking-table"><QrCode size={15} /> Table {order.tableNumber}</div>}
+          </div>
+        </div>
+      ) : null}
+      <p className="tracking-help">Need a hand? <button onClick={() => window.dispatchEvent(new Event("open-cafe-help"))}>Chat with our order guide</button></p>
+    </div>
+  );
+}
+
+function TrackLookupPage() {
+  const [orderId, setOrderId] = useState("");
+  const navigate = useNavigate();
+  return (
+    <div className="empty-state section-wrap track-lookup">
+      <span className="empty-state-mark"><Clock3 size={25} /></span>
+      <div className="eyebrow"><span className="eyebrow-line" /> Stay in the loop</div>
+      <h1>Track your <em>order.</em></h1>
+      <p>Open the tracking link from your order confirmation, or enter your order reference below.</p>
+      <form className="lookup-form" onSubmit={(event) => { event.preventDefault(); if (orderId.trim()) navigate(`/track/${encodeURIComponent(orderId.trim())}`); }}>
+        <label className="visually-hidden" htmlFor="order-reference">Order reference</label>
+        <input id="order-reference" value={orderId} onChange={(event) => setOrderId(event.target.value)} required placeholder="Order reference" />
+        <button className="button button-dark">Find my order <ArrowRight size={15} /></button>
+      </form>
+      <Link className="text-link" to="/menu">Back to the menu</Link>
+    </div>
+  );
+}
+
+function ManagerPage() {
+  const { cafe } = useSite();
+  const claims = getAuthClaims();
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [filter, setFilter] = useState<OrderStatus | "All">("All");
+  const [error, setError] = useState<string | null>(null);
+  const [workingId, setWorkingId] = useState<string | null>(null);
+  const [etaDrafts, setEtaDrafts] = useState<Record<string, string>>({});
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+
+  const loadOrders = useCallback(async () => {
+    try {
+      const response = await api.getManagerOrders(filter === "All" ? undefined : filter);
+      setOrders(response);
+      setLastUpdated(new Date());
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load the order queue.");
+    }
+  }, [filter]);
+
+  useEffect(() => {
+    if (!claims || claims.role.toLowerCase() !== "manager") return;
+    void loadOrders();
+    const timer = window.setInterval(() => void loadOrders(), 30_000);
+    let connectionRef: Awaited<ReturnType<typeof connectToOrderHub>> | null = null;
+    let disposed = false;
+    const cafeId = claims.cafeId;
+    if (cafeId) {
+      void connectToOrderHub()
+        .then(async (connection) => {
+          if (disposed) {
+            await connection.stop();
+            return;
+          }
+          connectionRef = connection;
+          await subscribeToCafe(connection, cafeId, (event) => {
+            setOrders((current) => mergeManagerEvent(current, event));
+            setLastUpdated(new Date());
+            void loadOrders();
+          });
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      if (connectionRef) void connectionRef.stop();
+    };
+  }, [claims?.role, claims?.cafeId, loadOrders]);
+
+  async function changeStatus(orderId: string, status: OrderStatus, etaInput?: string) {
+    setWorkingId(orderId);
+    try {
+      const eta = etaInput ? new Date(etaInput).toISOString() : undefined;
+      const updated = await api.updateOrderStatus(orderId, status, eta);
+      setOrders((current) => current.map((order) => order.id === updated.id ? updated : order));
+      setEtaDrafts((current) => {
+        const next = { ...current };
+        delete next[orderId];
+        return next;
+      });
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update this order.");
+    } finally {
+      setWorkingId(null);
+    }
+  }
+
+  return (
+    <RoleGuard role="Manager">
+      <div className="dashboard-page section-wrap">
+        <div className="dashboard-top">
+          <div><div className="eyebrow"><span className="eyebrow-line" /> Team workspace</div><h1>The order <em>board.</em></h1><p>Good service starts with knowing what’s next.</p></div>
+          <div className="dashboard-meta"><span className="dashboard-cafe"><Coffee size={15} /> {cafe?.name ?? "Cafe"}</span><button className="refresh-button" onClick={() => void loadOrders()}><RefreshCw size={14} /> Refresh</button></div>
+        </div>
+        <div className="dashboard-stats">
+          <div><span>On the board</span><b>{orders.length.toString().padStart(2, "0")}</b></div>
+          <div><span>Being prepared</span><b>{orders.filter((order) => order.status === "Preparing").length.toString().padStart(2, "0")}</b></div>
+          <div><span>Ready to collect</span><b>{orders.filter((order) => order.status === "Ready").length.toString().padStart(2, "0")}</b></div>
+          <div className="stats-live"><span><span className="live-dot is-muted" /> Queue refresh</span><b>{lastUpdated ? lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—"}</b></div>
+        </div>
+        <div className="queue-heading"><div><h2>Order queue</h2><p>Status and estimates update on customer tracking pages.</p></div>
+          <label className="select-wrap"><span className="visually-hidden">Filter by status</span><select value={filter} onChange={(event) => setFilter(event.target.value as OrderStatus | "All")}><option value="All">All orders</option>{(["Placed", "Preparing", "Ready", "Completed"] as OrderStatus[]).map((status) => <option value={status} key={status}>{statusLabel(status)}</option>)}</select><ChevronDown size={15} /></label>
+        </div>
+        {error && <div className="form-error dashboard-error" role="alert">{error}</div>}
+        {!orders.length && !error ? (
+          <div className="queue-empty"><Coffee size={24} /><b>No orders in this view</b><span>New orders appear here as soon as the cafe receives them.</span></div>
+        ) : (
+          <div className="queue-list">
+            {orders.map((order) => (
+              <article className="queue-card" key={order.id}>
+                <div className="queue-card-top"><div><span className="queue-number">#{order.orderNumber}</span><span className={`queue-status status-${order.status.toLowerCase()}`}>{statusLabel(order.status)}</span></div><span className="queue-created">{formatTime(order.createdAt, cafe?.timeZone)}</span></div>
+                <div className="queue-customer">
+                  <span><b>{order.customerName}</b>{order.customerPhone && <small>{order.customerPhone}</small>}</span>
+                  {order.notes && <p><b>Order note</b> {order.notes}</p>}
+                </div>
+                <div className="queue-card-main"><div className="queue-items">{order.items.map((item, index) => <span key={`${item.menuItemId}-${index}`}><b>{item.quantity}×</b> {item.name}</span>)}</div><div className="queue-total">{money(order.total, cafe?.currency)}{order.tableNumber && <small>Table {order.tableNumber}</small>}</div></div>
+                <div className="queue-card-bottom">
+                  <span className="queue-eta"><Clock3 size={14} /> ETA: {order.estimatedReadyAt ? formatTime(order.estimatedReadyAt, cafe?.timeZone) : "Not set"}</span>
+                  <div className="queue-actions">
+                    {(order.status === "Placed" || order.status === "Preparing") && (
+                      <label className="queue-eta-editor">
+                        <span>Set ready time</span>
+                        <input
+                          type="datetime-local"
+                          value={etaDrafts[order.id] ?? (order.estimatedReadyAt ? toLocalDateTimeInput(order.estimatedReadyAt) : "")}
+                          onChange={(event) => setEtaDrafts((current) => ({ ...current, [order.id]: event.target.value }))}
+                          aria-label={`Set estimated ready time for order ${order.orderNumber}`}
+                        />
+                      </label>
+                    )}
+                    {order.status === "Placed" && <button disabled={workingId === order.id} onClick={() => void changeStatus(order.id, "Preparing", etaDrafts[order.id])}>Start preparing <ArrowRight size={14} /></button>}
+                    {order.status === "Preparing" && <>
+                      <button className="queue-secondary-action" disabled={workingId === order.id || !etaDrafts[order.id]} onClick={() => void changeStatus(order.id, "Preparing", etaDrafts[order.id])}>Update ETA</button>
+                      <button disabled={workingId === order.id} onClick={() => void changeStatus(order.id, "Ready")}>Mark ready <Check size={14} /></button>
+                    </>}
+                    {order.status === "Ready" && <button disabled={workingId === order.id} onClick={() => void changeStatus(order.id, "Completed")}>Complete order <Check size={14} /></button>}
+                    {workingId === order.id && <LoaderCircle className="spin" size={16} />}
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+        {claims?.cafeId && (
+          <TableManagement
+            mode="manager"
+            cafeId={claims.cafeId}
+            cafeName={cafe?.name ?? "Cafe"}
+            cafeSlug={claims.cafeId === cafe?.cafeId ? cafe.slug : ""}
+          />
+        )}
+        <p className="dashboard-note"><ShieldCheck size={15} /> Your cafe and order permissions are enforced by the backend. This page is a convenience, not an authorization boundary.</p>
+      </div>
+    </RoleGuard>
+  );
+}
+
+function AdminPage() {
+  const [cafes, setCafes] = useState<CafeSummary[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [settings, setSettings] = useState<CafeSettings>({
+    name: "",
+    currency: "",
+    timeZone: "",
+    isActive: false,
+    description: "",
+    logoUrl: "",
+    coverImageUrl: "",
+    promotionalText: "",
+  });
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [working, setWorking] = useState(false);
+  const selectedCafe = cafes.find((cafe) => cafe.cafeId === selectedId);
+
+  const loadCafes = useCallback(async () => {
+    try {
+      const result = await api.getAdminCafes();
+      setCafes(result);
+      setSelectedId((current) => current || result[0]?.cafeId || "");
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load cafe settings.");
+    }
+  }, []);
+
+  useEffect(() => { void loadCafes(); }, [loadCafes]);
+  useEffect(() => {
+    if (!selectedId) return;
+    let active = true;
+    api.getCafeSettings(selectedId)
+      .then((result) => {
+        if (active) {
+          setSettings({
+            ...result,
+            isActive: result.isActive,
+            description: result.description ?? "",
+            logoUrl: result.logoUrl ?? "",
+            coverImageUrl: result.coverImageUrl ?? "",
+            promotionalText: result.promotionalText ?? "",
+          });
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(cause instanceof Error ? cause.message : "Could not load cafe settings.");
+      });
+    return () => { active = false; };
+  }, [selectedId]);
+
+  async function saveSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedId) return;
+    setWorking(true);
+    setSaved(false);
+    try {
+      const updated = await api.saveCafeSettings(selectedId, settingsPayload(settings));
+      setSettings({
+        ...updated,
+        isActive: updated.isActive,
+        description: updated.description ?? "",
+        logoUrl: updated.logoUrl ?? "",
+        coverImageUrl: updated.coverImageUrl ?? "",
+        promotionalText: updated.promotionalText ?? "",
+      });
+      setCafes((current) => current.map((cafe) =>
+        cafe.cafeId === selectedId
+          ? {
+              ...cafe,
+              name: updated.name,
+              currency: updated.currency,
+              timeZone: updated.timeZone,
+              isActive: updated.isActive,
+            }
+          : cafe,
+      ));
+      setSaved(true);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save settings.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function createCafe(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setWorking(true);
+    setError(null);
+    try {
+      const created = await api.createCafe({
+        name: settings.name,
+        currency: settings.currency,
+        timeZone: settings.timeZone,
+      });
+      setCafes((current) => [...current, created]);
+      try {
+        const updated = await api.saveCafeSettings(
+          created.cafeId,
+          settingsPayload({ ...settings, isActive: created.isActive }),
+        );
+        setSettings({
+          ...updated,
+          isActive: updated.isActive,
+          description: updated.description ?? "",
+          logoUrl: updated.logoUrl ?? "",
+          coverImageUrl: updated.coverImageUrl ?? "",
+          promotionalText: updated.promotionalText ?? "",
+        });
+        setSaved(true);
+      } catch (cause) {
+        setSaved(false);
+        setError(
+          `Cafe created, but its additional settings could not be saved: ${
+            cause instanceof Error ? cause.message : "unknown error"
+          }`,
+        );
+      }
+      setSelectedId(created.cafeId);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not create the cafe.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return (
+    <RoleGuard role="SuperAdmin">
+      <div className="dashboard-page admin-page section-wrap">
+        <div className="dashboard-top">
+          <div><div className="eyebrow"><span className="eyebrow-line" /> Platform workspace</div><h1>Cafe <em>settings.</em></h1><p>Manage platform-level cafe identity and regional defaults.</p></div>
+          <div className="admin-badge"><ShieldCheck size={16} /> Super Admin</div>
+        </div>
+        <div className="admin-layout">
+          <aside className="admin-sidebar">
+            <span className="admin-label">YOUR CAFES</span>
+            {cafes.map((cafe) => <button className={selectedId === cafe.cafeId ? "admin-cafe active" : "admin-cafe"} key={cafe.cafeId} onClick={() => { setSelectedId(cafe.cafeId); setSaved(false); }}><span className="admin-cafe-mark"><Coffee size={15} /></span><span>{cafe.name}<small>{cafe.slug}{cafe.isActive ? "" : " · inactive"}</small></span><ArrowUpRight size={14} /></button>)}
+            {!cafes.length && <p className="admin-empty">Cafe configuration will appear here.</p>}
+          </aside>
+          <section className="admin-settings">
+            <div className="form-section-title"><span>01</span><h2>Public identity</h2></div>
+            {error && <div className="form-error" role="alert">{error}</div>}
+            <form onSubmit={selectedId ? saveSettings : createCafe} className="settings-form">
+              <label className="field-label">Cafe name<input value={settings.name} onChange={(event) => setSettings({ ...settings, name: event.target.value })} maxLength={100} required placeholder="Cafe name" /></label>
+              <div className="settings-row">
+                <label className="field-label">Currency<input value={settings.currency} onChange={(event) => setSettings({ ...settings, currency: event.target.value.toUpperCase() })} maxLength={3} required placeholder="Currency code" /></label>
+                <label className="field-label">Time zone<input value={settings.timeZone} onChange={(event) => setSettings({ ...settings, timeZone: event.target.value })} required placeholder="IANA time zone" /></label>
+              </div>
+              {selectedId && <label className="settings-active"><input type="checkbox" checked={settings.isActive} onChange={(event) => setSettings({ ...settings, isActive: event.target.checked })} /><span><b>Cafe is active</b><small>Inactive cafes are not available to customers.</small></span></label>}
+              <label className="field-label">Cafe description <span className="optional-label">optional</span><textarea value={settings.description ?? ""} onChange={(event) => setSettings({ ...settings, description: event.target.value })} maxLength={1000} rows={3} /></label>
+              <div className="settings-row">
+                <label className="field-label">Logo image URL <span className="optional-label">optional</span><input type="url" value={settings.logoUrl ?? ""} onChange={(event) => setSettings({ ...settings, logoUrl: event.target.value })} /></label>
+                <label className="field-label">Cover image URL <span className="optional-label">optional</span><input type="url" value={settings.coverImageUrl ?? ""} onChange={(event) => setSettings({ ...settings, coverImageUrl: event.target.value })} /></label>
+              </div>
+              <label className="field-label">Promotional text <span className="optional-label">optional</span><textarea value={settings.promotionalText ?? ""} onChange={(event) => setSettings({ ...settings, promotionalText: event.target.value })} maxLength={240} rows={2} /></label>
+              <div className="settings-info"><ShieldCheck size={16} /><span>Only cafe configuration is available here. Authorization is enforced by the backend, not this interface.</span></div>
+              <button className="button button-dark" disabled={working || (!selectedId && !settings.name.trim())}>{working ? <LoaderCircle className="spin" size={16} /> : saved ? <Check size={16} /> : null}{working ? "Saving…" : saved ? "Saved" : selectedId ? "Save configuration" : "Create cafe"}</button>
+            </form>
+          </section>
+        </div>
+        {selectedCafe && (
+          <TableManagement
+            mode="admin"
+            cafeId={selectedCafe.cafeId}
+            cafeName={selectedCafe.name}
+            cafeSlug={selectedCafe.slug}
+          />
+        )}
+      </div>
+    </RoleGuard>
+  );
+}
+
+function StaffLoginPage() {
+  const navigate = useNavigate();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setWorking(true);
+    setError(null);
+    try {
+      const session = await api.login(email.trim(), password);
+      if (!session.accessToken) {
+        throw new Error("The sign-in response did not include an access token.");
+      }
+      if (session.role !== "Manager" && session.role !== "SuperAdmin") {
+        throw new Error("This sign-in is for cafe staff and Super Admins only.");
+      }
+      setAccessToken(session.accessToken);
+      const claims = getAuthClaims();
+      if (claims?.role.toLowerCase() !== session.role.toLowerCase()) {
+        setAccessToken(null);
+        throw new Error("The access token role did not match the sign-in response. Please contact an administrator.");
+      }
+      setPassword("");
+      navigate(session.role === "Manager" ? "/manager" : "/admin", { replace: true });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Sign-in failed. Check your details and try again.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return (
+    <div className="staff-login-page section-wrap">
+      <form className="staff-login-card" onSubmit={submit}>
+        <span className="empty-state-mark"><ShieldCheck size={25} /></span>
+        <div className="eyebrow"><span className="eyebrow-line" /> Cafe team</div>
+        <h1>Staff <em>sign in.</em></h1>
+        <p>Use your cafe account to open the order queue or platform settings.</p>
+        <label className="field-label">Email
+          <input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} />
+        </label>
+        <label className="field-label">Password
+          <input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+        </label>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <button className="button button-dark" disabled={working}>
+          {working ? <><LoaderCircle className="spin" size={16} /> Signing in…</> : <>Sign in securely <ArrowRight size={15} /></>}
+        </button>
+        <Link className="text-link" to="/">Back to the cafe</Link>
+        <small>Access is validated by the backend. This page only routes the signed-in role to its workspace.</small>
+      </form>
+    </div>
+  );
+}
+
+function TableManagement({
+  mode,
+  cafeId,
+  cafeName,
+  cafeSlug,
+}: {
+  mode: "manager" | "admin";
+  cafeId: string;
+  cafeName: string;
+  cafeSlug: string;
+}) {
+  const [tables, setTables] = useState<CafeTable[]>([]);
+  const [number, setNumber] = useState("");
+  const [code, setCode] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const loadTables = useCallback(async () => {
+    setLoading(true);
+    setTables([]);
+    try {
+      const result = mode === "manager"
+        ? await api.getManagerTables()
+        : await api.getAdminCafeTables(cafeId);
+      setTables(result);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load cafe tables.");
+    } finally {
+      setLoading(false);
+    }
+  }, [cafeId, mode]);
+
+  useEffect(() => { void loadTables(); }, [loadTables]);
+
+  async function createTable(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const tableNumber = Number(number);
+    if (!Number.isSafeInteger(tableNumber) || tableNumber <= 0) {
+      setError("Enter a positive whole-number table number.");
+      return;
+    }
+    if (!code.trim()) {
+      setError("Enter a table code.");
+      return;
+    }
+    if (!cafeSlug) {
+      setError("The cafe URL is unavailable, so table QR codes cannot be created.");
+      return;
+    }
+    setWorking(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const input = { code: code.trim(), number: tableNumber };
+      const created = mode === "manager"
+        ? await api.createManagerTable(input)
+        : await api.createAdminCafeTable(cafeId, input);
+      setTables((current) => [...current, created].sort((a, b) => a.number - b.number));
+      setNumber("");
+      setCode("");
+      setMessage(`Table ${created.number} was created.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not create this cafe table.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  function printTable(table: CafeTable) {
+    const card = document.querySelector<HTMLElement>(`.table-qr-card[data-table-id="${CSS.escape(table.id)}"]`);
+    if (!card || !table.isActive) return;
+    card.classList.add("print-table-target");
+    document.body.classList.add("printing-table-qr");
+    window.print();
+    card.classList.remove("print-table-target");
+    document.body.classList.remove("printing-table-qr");
+  }
+
+  return (
+    <section className="table-management">
+      <div className="table-management-heading">
+        <div><div className="eyebrow"><span className="eyebrow-line" /> Cafe seating</div><h2>Table <em>QR codes.</em></h2><p>Table records and codes are managed by the backend.</p></div>
+        <button className="refresh-button table-refresh" type="button" onClick={() => void loadTables()} disabled={loading}><RefreshCw size={14} /> Refresh</button>
+      </div>
+      {!cafeSlug && <div className="form-error" role="alert">This staff account’s cafe does not match the currently loaded cafe. Configure the matching cafe slug before generating table links.</div>}
+      <form className="table-create-form" onSubmit={createTable}>
+        <label className="field-label">Table number
+          <input type="number" min="1" step="1" value={number} onChange={(event) => setNumber(event.target.value)} required />
+        </label>
+        <label className="field-label">Table code
+          <input value={code} onChange={(event) => setCode(event.target.value)} required maxLength={80} />
+        </label>
+        <button className="button button-dark" disabled={working || loading || !cafeSlug}>
+          {working ? <><LoaderCircle className="spin" size={16} /> Saving…</> : <>Add table <Plus size={15} /></>}
+        </button>
+      </form>
+      {error && <div className="form-error" role="alert">{error}</div>}
+      {message && <div className="table-success" role="status">{message}</div>}
+      {loading ? <LoadingCard label="Loading cafe tables" /> : tables.length === 0 ? (
+        <div className="queue-empty"><QrCode size={24} /><b>No tables configured</b><span>Add table records to create printable QR codes.</span></div>
+      ) : (
+        <div className="table-qr-grid">
+          {tables.map((table) => {
+            const orderUrl = `${window.location.origin}/order/${encodeURIComponent(cafeSlug)}?table=${encodeURIComponent(table.code)}`;
+            return (
+              <article className={`table-qr-card ${table.isActive ? "" : "is-inactive"}`} data-table-id={table.id} key={table.id}>
+                <div className="table-qr-copy"><span>TABLE {table.number}</span><b>{cafeName}</b><small>{table.isActive ? "Active" : "Inactive"}</small></div>
+                {table.isActive && cafeSlug ? (
+                  <>
+                    <div className="table-qr-image"><QRCodeSVG value={orderUrl} size={148} level="H" includeMargin /></div>
+                    <code>{table.code}</code>
+                    <a href={orderUrl} target="_blank" rel="noreferrer">Open order link <ArrowUpRight size={13} /></a>
+                    <button className="refresh-button" type="button" onClick={() => printTable(table)}><Printer size={14} /> Print QR</button>
+                  </>
+                ) : <p className="table-qr-inactive">QR ordering is disabled for this table.</p>}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function RoleGuard({ role, children }: { role: "Manager" | "SuperAdmin"; children: ReactNode }) {
+  const claims = getAuthClaims();
+  const allowed =
+    claims?.role.toLowerCase() === role.toLowerCase() ||
+    (role === "SuperAdmin" && claims?.role.toLowerCase() === "super_admin");
+  if (!getAccessToken() || !allowed) {
+    return (
+      <div className="empty-state access-state section-wrap">
+        <span className="empty-state-mark"><ShieldCheck size={25} /></span>
+        <div className="eyebrow"><span className="eyebrow-line" /> Team access</div>
+        <h1>{role === "Manager" ? "A team-only" : "Platform-only"} <em>space.</em></h1>
+        <p>This page needs a signed-in {role === "Manager" ? "cafe manager" : "Super Admin"} session.</p>
+        <p className="guard-note">This frontend check is for navigation only. The API must authorize every request independently.</p>
+        <Link className="button button-dark" to="/staff/login">Staff sign in <ArrowRight size={15} /></Link>
+        <Link className="button button-dark" to="/">Back to the cafe <ArrowRight size={15} /></Link>
+      </div>
+    );
+  }
+  return <>{children}</>;
+}
+
+function HelpWidget() {
+  const { cafe } = useSite();
+  const [open, setOpen] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [messages, setMessages] = useState<{ from: "customer" | "guide"; text: string }[]>([]);
+  const [help, setHelp] = useState<CafeHelpResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const openGuide = () => setOpen(true);
+    window.addEventListener("open-cafe-help", openGuide);
+    return () => window.removeEventListener("open-cafe-help", openGuide);
+  }, []);
+
+  useEffect(() => {
+    if (!open || !cafe?.slug) return;
+    let active = true;
+    setLoading(true);
+    setError(null);
+    void api.getCafeHelp(cafe.slug)
+      .then((response) => {
+        if (active) setHelp(response);
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setHelp(null);
+          setError(cause instanceof Error ? cause.message : "Published cafe help could not be loaded.");
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [cafe?.slug, open]);
+
+  function send(message: string) {
+    const clean = message.trim();
+    if (!clean) return;
+    const words = clean.toLocaleLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 2);
+    const match = help?.answers
+      .map((entry) => ({
+        entry,
+        score: words.reduce((score, word) => {
+          const text = `${entry.question} ${entry.answer}`.toLocaleLowerCase();
+          return score + (text.includes(word) ? 1 : 0);
+        }, 0),
+      }))
+      .sort((left, right) => right.score - left.score)[0];
+    const reply = match && match.score > 0
+      ? match.entry.answer
+      : "I couldn't find an answer in this cafe's published help. Please ask the cafe team directly.";
+    setMessages((current) => [
+      ...current,
+      { from: "customer", text: clean },
+      { from: "guide", text: reply },
+    ]);
+    setQuestion("");
+  }
+
+  return (
+    <div className="help-widget">
+      {open && (
+        <section className="help-panel" aria-label="Order guide">
+          <div className="help-panel-head"><span className="help-avatar"><Coffee size={16} /></span><div><b>{help?.cafeName ?? cafe?.name ?? "Order guide"}</b><small>Published cafe help</small></div><button onClick={() => setOpen(false)} aria-label="Close order guide"><X size={18} /></button></div>
+          <div className="help-messages" aria-live="polite">
+            {loading && <p className="help-message">Loading published help…</p>}
+            {!cafe?.slug && <p className="help-message">Cafe details are unavailable, so published help cannot be loaded.</p>}
+            {error && <p className="help-message" role="alert">{error}</p>}
+            {!loading && !error && help?.answers.length === 0 && <p className="help-message">This cafe has not published help answers yet. Please ask the cafe team directly.</p>}
+            {messages.map((message, index) => <p className={message.from === "customer" ? "help-message user-message" : "help-message"} key={`${index}-${message.text}`}>{message.text}</p>)}
+            {help && help.answers.length > 0 && <div className="help-quick">{help.answers.slice(0, 3).map((entry) => <button key={entry.question} onClick={() => send(entry.question)}>{entry.question}</button>)}</div>}
+          </div>
+          <form className="help-input" onSubmit={(event) => { event.preventDefault(); send(question); }}>
+            <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about your order…" aria-label="Ask the order guide" />
+            <button aria-label="Send message" disabled={!question.trim()}><Send size={16} /></button>
+          </form>
+          <div className="help-footnote">Published cafe guidance · Not an AI chatbot</div>
+        </section>
+      )}
+      <button className="help-trigger" onClick={() => setOpen((value) => !value)} aria-label={open ? "Close help" : "Open order help"}>
+        {open ? <X size={19} /> : <><MessageCircle size={18} /><span>Need a hand?</span></>}
+      </button>
+    </div>
+  );
+}
+
+function Footer({ cafe }: { cafe: Cafe | null }) {
+  const cafeName = cafe?.name ?? "Cafe";
+  return (
+    <footer className="site-footer">
+      <div className="footer-main">
+        <Link className="brand footer-brand" to="/">
+          <span className="brand-mark">
+            {mediaUrl(cafe?.logoUrl) ? <img className="brand-logo" src={mediaUrl(cafe?.logoUrl) ?? undefined} alt="" /> : <Coffee size={17} />}
+          </span>
+          <span>{cafeName}</span><span className="brand-period">.</span>
+        </Link>
+        {cafe?.description && <p>{cafe.description}</p>}
+        <div className="footer-links"><Link to="/menu">Menu</Link><Link to="/track">Track an order</Link><Link to="/manager">Team access</Link></div>
+      </div>
+      <div className="footer-bottom"><span>© {new Date().getFullYear()} {cafeName}</span></div>
+    </footer>
+  );
+}
+
+function settingsPayload(settings: CafeSettings): CafeSettings {
+  return {
+    name: settings.name.trim(),
+    currency: settings.currency.trim().toUpperCase(),
+    timeZone: settings.timeZone.trim(),
+    isActive: settings.isActive,
+    description: settings.description?.trim() || null,
+    logoUrl: settings.logoUrl?.trim() || null,
+    coverImageUrl: settings.coverImageUrl?.trim() || null,
+    promotionalText: settings.promotionalText?.trim() || null,
+  };
+}
+
+function LoadingCard({ label }: { label: string }) {
+  return <div className="loading-card"><LoaderCircle className="spin" size={22} /><span>{label}…</span></div>;
+}
+
+function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return <div className="error-card" role="alert"><CircleHelp size={20} /><span>{message}</span><button onClick={onRetry}><RefreshCw size={14} /> Try again</button></div>;
+}
+
+function NotFoundPage() {
+  return <div className="empty-state section-wrap"><span className="empty-state-mark"><CircleHelp size={25} /></span><div className="eyebrow"><span className="eyebrow-line" /> Not on the menu</div><h1>Page not <em>found.</em></h1><p>Let’s get you back to something good.</p><Link className="button button-dark" to="/">Back home <ArrowRight size={15} /></Link></div>;
+}
+
+function statusLabel(status: OrderStatus): string {
+  const labels: Record<OrderStatus, string> = {
+    PendingPayment: "Payment pending",
+    Placed: "Order received",
+    Preparing: "Being prepared",
+    Ready: "Ready for you",
+    Completed: "Completed",
+    Cancelled: "Cancelled",
+    PaymentFailed: "Payment failed",
+  };
+  return labels[status];
+}
+
+function formatTime(value: string, timeZone?: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Time not available";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone: timeZone || undefined,
+    }).format(date);
+  } catch {
+    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+}
+
+function toLocalDateTimeInput(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
+
+function applyOrderEvent(order: Order, event: OrderStatusChanged): Order {
+  if (event.orderId !== order.id) return order;
+  return {
+    ...order,
+    status: event.status,
+    estimatedReadyAt: event.estimatedReadyAt,
+    updatedAt: event.updatedAt,
+  };
+}
+
+function mergeManagerEvent(orders: Order[], event: OrderStatusChanged): Order[] {
+  return orders.map((order) => applyOrderEvent(order, event));
+}
+
+function mediaUrl(value?: string | null): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value, appConfig.apiBaseUrl || window.location.origin);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export default App;

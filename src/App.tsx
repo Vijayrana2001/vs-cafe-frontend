@@ -2183,7 +2183,7 @@ function HelpWidget() {
         <section className="help-panel" aria-label="Order assistant">
           <div className="help-panel-head"><span className="help-avatar"><Coffee size={16} /></span><div><b>{help?.cafeName ?? cafe?.name ?? "Order assistant"}</b><small>Order assistant</small></div><button onClick={() => setOpen(false)} aria-label="Close order assistant"><X size={18} /></button></div>
           <div className="help-messages" ref={messagesRef} aria-live="polite">
-            {loading && <p className="help-message">Loading cafe help…</p>}
+            {loading && <p className="help-message">Loading cafe help...</p>}
             {!cafe?.slug && <p className="help-message">Cafe details are unavailable, so the live menu can't be loaded.</p>}
             {error && <p className="help-message" role="alert">{error}</p>}
             {messages.map((message, index) => <p className={message.from === "customer" ? "help-message user-message" : "help-message"} key={`${index}-${message.text}`}>{message.text}</p>)}
@@ -2196,7 +2196,7 @@ function HelpWidget() {
             )}
           </div>
           <form className="help-input" onSubmit={(event) => { event.preventDefault(); send(question); }}>
-            <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about the menu, prices or ordering…" aria-label="Ask the order assistant" />
+            <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about the menu, prices, or how to order..." aria-label="Ask the order assistant" />
             <button aria-label="Send message" disabled={!question.trim()}><Send size={16} /></button>
           </form>
           <div className="help-footnote">Order assistant · answers from the live menu</div>

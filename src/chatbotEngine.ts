@@ -242,7 +242,7 @@ function categoryReply(category: MenuCategory, context: ChatContext): ChatReply 
   const shown = category.items.slice(0, 6);
   const lines = shown.map(
     (item) =>
-      `• ${item.name} — ${formatPrice(item.price, currency)}${item.isAvailable ? "" : " (sold out)"}`,
+      `- ${item.name} - ${formatPrice(item.price, currency)}${item.isAvailable ? "" : " (sold out)"}`,
   );
   const extra = category.items.length - shown.length;
   const text = [
@@ -271,7 +271,7 @@ function cartReply(context: ChatContext): ChatReply {
   }
   const currency = context.cafe?.currency;
   const lines = context.cartLines.map(
-    (line) => `• ${line.quantity} × ${line.item.name} — ${formatPrice(line.item.price * line.quantity, currency)}`,
+    (line) => `- ${line.quantity} x ${line.item.name} - ${formatPrice(line.item.price * line.quantity, currency)}`,
   );
   const subtotal = context.cartLines.reduce(
     (total, line) => total + line.item.price * line.quantity,
@@ -306,7 +306,7 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
   /* 1. greeting + smalltalk -------------------------------------- */
   if (SMALLTALK_RE.test(clean) && toTokens(clean).length <= 4) {
     return {
-      text: "You're welcome — I'm here whenever you need help with the menu, prices or your order.",
+      text: "You're welcome - I'm here whenever you need help with the menu, prices or your order.",
       chips: [
         { label: "Show menu", action: { kind: "show-menu" } },
         { label: "How do I order?", action: { kind: "show-menu" } },
@@ -339,13 +339,13 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
     if (REPEAT_RE.test(clean) && !strongMatches.length) {
       if (context.cartLines.length === 0) {
         return {
-          text: "Your bag is empty — tell me what you'd like, or pick it from the menu.",
+          text: "Your bag is empty - tell me what you'd like, or pick it from the menu.",
           chips: [{ label: "Show menu", action: { kind: "show-menu" } }],
         };
       }
       const last = context.cartLines[context.cartLines.length - 1];
       return {
-        text: `Adding one more ${last.item.name} — ${formatPrice(last.item.price, context.cafe?.currency)}.`,
+        text: `Adding one more ${last.item.name} - ${formatPrice(last.item.price, context.cafe?.currency)}.`,
         actions: [{ kind: "add-to-cart", itemId: last.item.id, qty: 1 }],
         chips: [
           { label: "View cart", action: { kind: "go-checkout" } },
@@ -381,7 +381,7 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
       }
       const currency = context.cafe?.currency;
       return {
-        text: `Adding ${quantity.qty} × ${match.item.name} — ${formatPrice(match.item.price, currency)} each.`,
+        text: `Adding ${quantity.qty} x ${match.item.name} - ${formatPrice(match.item.price, currency)} each.`,
         actions: [{ kind: "add-to-cart", itemId: match.item.id, qty: quantity.qty }],
         chips: [
           { label: "Add one more", action: { kind: "add-to-cart", itemId: match.item.id, qty: 1 } },
@@ -422,7 +422,7 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
     const picks = items.filter((item) => item.isAvailable).slice(0, 3);
     if (picks.length > 0) {
       const text = `Top picks right now: ${picks
-        .map((item) => `${item.name} — ${formatPrice(item.price, context.cafe?.currency)}`)
+        .map((item) => `${item.name} - ${formatPrice(item.price, context.cafe?.currency)}`)
         .join(", ")}.`;
       const chips: ChatChip[] = picks.slice(0, 2).map((item) => ({
         label: `Add ${item.name}`,
@@ -436,10 +436,10 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
   if (BROWSE_MATCHED) {
     const names = context.categories.map((category) => category.name);
     if (names.length === 0) {
-      return { text: "The menu isn't loaded just yet — give it a second and try again." };
+      return { text: "The menu isn't loaded just yet - give it a second and try again." };
     }
     return {
-      text: `Opening the menu — today we've got ${listNames(names)}.`,
+      text: `Opening the menu - today we've got ${listNames(names)}.`,
       actions: [{ kind: "show-menu" }],
       chips: [{ label: "Show menu", action: { kind: "show-menu" } }],
     };
@@ -461,7 +461,7 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
         shown.length === 1
           ? `${shown[0].item.name} is ${formatPrice(shown[0].item.price, currency)}.`
           : shown
-              .map((entry) => `${entry.item.name} — ${formatPrice(entry.item.price, currency)}`)
+              .map((entry) => `${entry.item.name} - ${formatPrice(entry.item.price, currency)}`)
               .join("\n");
       const chips: ChatChip[] = shown
         .filter((entry) => entry.item.isAvailable)
@@ -483,7 +483,7 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
       };
     }
     return {
-      text: "I couldn't find that item — I can show you the full menu with prices.",
+      text: "I couldn't find that item - I can show you the full menu with prices.",
       chips: [{ label: "Show menu", action: { kind: "show-menu" } }],
     };
   }
@@ -491,7 +491,7 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
   /* 6. vegetarian / dietary -------------------------------------- */
   if (DIET_RE.test(clean)) {
     return {
-      text: "I don't have reliable veg/non-veg or allergen info for every item, so please check with the cafe team directly — I'd rather not guess.",
+      text: "I don't have reliable veg/non-veg or allergen info for every item, so please check with the cafe team directly - I'd rather not guess.",
       chips: [{ label: "Show menu", action: { kind: "show-menu" } }],
     };
   }
@@ -506,13 +506,13 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
   if (PAY_RE.test(clean) && !trackAsked) {
     if (context.cartLines.length > 0) {
       return {
-        text: `Your bag is ready — head to checkout, choose Razorpay or Stripe (card, UPI and wallets), and your order is placed.`,
+        text: `Your bag is ready - head to checkout, choose Razorpay or Stripe (card, UPI and wallets), and your order is placed.`,
         actions: [{ kind: "go-checkout" }],
         chips: [{ label: "Show menu", action: { kind: "show-menu" } }],
       };
     }
     return {
-      text: "Your bag is empty — add a few items first. At checkout you can pay securely with Razorpay or Stripe (card, UPI and wallets).",
+      text: "Your bag is empty - add a few items first. At checkout you can pay securely with Razorpay or Stripe (card, UPI and wallets).",
       chips: [
         { label: "Show menu", action: { kind: "show-menu" } },
         { label: "How do I order?", action: { kind: "show-menu" } },
@@ -574,7 +574,7 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
         : "";
     if (code) {
       return {
-        text: `Got it — table ${code.toUpperCase()} is set for your order.`,
+        text: `Got it - table ${code.toUpperCase()} is set for your order.`,
         actions: [{ kind: "set-table", code: code.toUpperCase() }],
         chips: [
           { label: "Show menu", action: { kind: "show-menu" } },
@@ -605,7 +605,7 @@ export function getChatReply(message: string, context: ChatContext): ChatReply {
 
   /* 13. fallback -------------------------------------------------- */
   return {
-    text: "Sorry, I didn't catch that — I can help with the menu, prices, your bag, payments and order tracking.",
+    text: "Sorry, I didn't catch that - I can help with the menu, prices, your bag, payments and order tracking.",
     chips: [
       { label: "Show menu", action: { kind: "show-menu" } },
       { label: "How do I order?", action: { kind: "show-menu" } },

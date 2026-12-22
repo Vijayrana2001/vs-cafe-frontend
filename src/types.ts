@@ -31,6 +31,10 @@ export interface MenuItem {
   isAvailable: boolean;
 }
 
+export interface AdminMenuItem extends MenuItem {
+  categoryId: string;
+}
+
 export interface MenuCategory {
   id: string;
   name: string;
@@ -141,6 +145,26 @@ export interface CafeSummary {
   currency: string;
   timeZone: string;
   isActive: boolean;
+}
+
+export interface StaffAccount {
+  id: string;
+  email: string;
+  displayName: string;
+  role: "Manager" | "SuperAdmin";
+  cafeId: string | null;
+  isActive: boolean;
+  mobileNumber?: string | null;
+}
+
+export interface StaffApplicationResult {
+  id: string;
+  email: string;
+  displayName: string;
+  role: "Manager";
+  cafeId: string;
+  isActive: false;
+  mobileNumber?: string | null;
 }
 
 export interface AuthClaims {

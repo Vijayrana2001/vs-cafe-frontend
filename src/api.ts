@@ -13,6 +13,7 @@ import type {
   CafeSummary,
   CafeTable,
   CafeTableContext,
+  AdminMenuItem,
   CreateOrderRequest,
   MenuResponse,
   Order,
@@ -21,6 +22,8 @@ import type {
   PaymentProvider,
   PaymentSession,
   StaffLoginResponse,
+  StaffAccount,
+  StaffApplicationResult,
 } from "./types";
 
 const TOKEN_KEY = "vs-cafe.access-token";
@@ -132,6 +135,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }, null),
+  submitStaffApplication: (body: {
+    cafeId: string;
+    email: string;
+    displayName: string;
+    mobileNumber: string;
+    password: string;
+  }) =>
+    request<StaffApplicationResult>("/auth/staff-applications", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }, null),
+  getPublicCafes: () => request<CafeSummary[]>("/public/cafes", {}, null),
   getCafe: (slug: string) =>
     request<Cafe>(`/public/cafes/${encodeURIComponent(slug)}`),
   getMenu: (slug: string) =>
@@ -178,6 +193,40 @@ export const api = {
   createAdminCafeTable: (cafeId: string, body: Pick<CafeTable, "code" | "number">) =>
     request<CafeTable>(`/admin/cafes/${encodeURIComponent(cafeId)}/tables`, {
       method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getAdminCategories: (cafeId: string) =>
+    request<{ id: string; name: string; sortOrder: number }[]>(
+      `/admin/cafes/${encodeURIComponent(cafeId)}/categories`,
+    ),
+  createAdminCategory: (
+    cafeId: string,
+    body: { name: string; sortOrder: number },
+  ) =>
+    request<{ id: string; name: string; sortOrder: number }>(
+      `/admin/cafes/${encodeURIComponent(cafeId)}/categories`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  getAdminMenuItems: (cafeId: string) =>
+    request<AdminMenuItem[]>(
+      `/admin/cafes/${encodeURIComponent(cafeId)}/menu-items`,
+    ),
+  createAdminMenuItem: (
+    cafeId: string,
+    body: Omit<AdminMenuItem, "id">,
+  ) =>
+    request<AdminMenuItem>(`/admin/cafes/${encodeURIComponent(cafeId)}/menu-items`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getAdminStaff: () => request<StaffAccount[]>("/admin/staff"),
+  getPendingStaff: () => request<StaffAccount[]>("/admin/staff/pending"),
+  updateStaffAccount: (
+    userId: string,
+    body: Pick<StaffAccount, "role" | "cafeId" | "isActive">,
+  ) =>
+    request<StaffAccount>(`/admin/staff/${encodeURIComponent(userId)}`, {
+      method: "PATCH",
       body: JSON.stringify(body),
     }),
   getCafeSettings: (cafeId: string) =>

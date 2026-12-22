@@ -24,6 +24,7 @@ import {
   Send,
   ShieldCheck,
   ShoppingBag,
+  Store,
   X,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
@@ -33,6 +34,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -58,6 +60,13 @@ import {
   subscribeToOrder,
 } from "./api";
 import { appConfig } from "./config";
+import {
+  getChatReply,
+  type ChatAction,
+  type ChatChip,
+  type ChatContext,
+  type ChatReply,
+} from "./chatbotEngine";
 import { openRazorpayCheckout } from "./razorpay";
 import type {
   Cafe,
@@ -73,10 +82,19 @@ import type {
   OrderStatusChanged,
   PaymentProvider,
   PaymentSession,
+  AdminMenuItem,
+  StaffAccount,
 } from "./types";
 
 type SiteState = {
   cafe: Cafe | null;
+  cafes: CafeSummary[];
+  selectedCafeSlug: string;
+  selectCafe: (slug: string) => void;
+  discoveryLoading: boolean;
+  discoveryError: string | null;
+  publicCafeDiscovery: boolean;
+  requiresCafeSelection: boolean;
   categories: MenuCategory[];
   loading: boolean;
   error: string | null;
@@ -114,14 +132,55 @@ function useCart(): CartState {
 function SiteProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const slugMatch = location.pathname.match(/^\/order\/([^/]+)/);
-  const slug = slugMatch ? decodeURIComponent(slugMatch[1]) : appConfig.defaultCafeSlug;
+  const routeCafeSlug = slugMatch ? decodeURIComponent(slugMatch[1]) : "";
+  const [cafes, setCafes] = useState<CafeSummary[]>([]);
+  const [selectedCafeSlug, setSelectedCafeSlug] = useState("");
+  const shouldDiscoverCafes =
+    !routeCafeSlug &&
+    (!appConfig.defaultCafeSlug || location.pathname === "/staff/signup");
+  const slug = routeCafeSlug || appConfig.defaultCafeSlug || selectedCafeSlug;
   const [cafe, setCafe] = useState<Cafe | null>(null);
   const [categories, setCategories] = useState<MenuCategory[]>([]);
-  const [loading, setLoading] = useState(Boolean(slug));
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [discoveryLoading, setDiscoveryLoading] = useState(shouldDiscoverCafes);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const reload = useCallback(() => setRefreshKey((key) => key + 1), []);
+
+  useEffect(() => {
+    let active = true;
+    if (!shouldDiscoverCafes) {
+      setDiscoveryLoading(false);
+      setDiscoveryError(null);
+      setCafes([]);
+      return () => { active = false; };
+    }
+
+    setDiscoveryLoading(true);
+    setDiscoveryError(null);
+    void api.getPublicCafes()
+      .then((result) => {
+        if (!active) return;
+        const activeCafes = result.filter((entry) => entry.isActive);
+        setCafes(activeCafes);
+        setSelectedCafeSlug((current) => {
+          if (current && activeCafes.some((entry) => entry.slug === current)) return current;
+          return activeCafes.length === 1 ? activeCafes[0].slug : "";
+        });
+      })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        setCafes([]);
+        setDiscoveryError(cause instanceof Error ? cause.message : "Could not discover available cafes.");
+      })
+      .finally(() => {
+        if (active) setDiscoveryLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [refreshKey, shouldDiscoverCafes]);
 
   useEffect(() => {
     let active = true;
@@ -129,7 +188,7 @@ function SiteProvider({ children }: { children: ReactNode }) {
       setCafe(null);
       setCategories([]);
       setLoading(false);
-      setError("Set VITE_DEFAULT_CAFE_SLUG or open a cafe-specific QR link.");
+      setError(null);
       return () => {
         active = false;
       };
@@ -163,8 +222,33 @@ function SiteProvider({ children }: { children: ReactNode }) {
   }, [slug, refreshKey]);
 
   const value = useMemo(
-    () => ({ cafe, categories, loading, error, reload }),
-    [cafe, categories, loading, error, reload],
+    () => ({
+      cafe,
+      cafes,
+      selectedCafeSlug,
+      selectCafe: setSelectedCafeSlug,
+      discoveryLoading,
+      discoveryError,
+      publicCafeDiscovery: shouldDiscoverCafes,
+      requiresCafeSelection:
+        shouldDiscoverCafes && cafes.length > 1 && !selectedCafeSlug,
+      categories,
+      loading,
+      error,
+      reload,
+    }),
+    [
+      cafe,
+      cafes,
+      selectedCafeSlug,
+      discoveryLoading,
+      discoveryError,
+      shouldDiscoverCafes,
+      categories,
+      loading,
+      error,
+      reload,
+    ],
   );
   return <SiteContext.Provider value={value}>{children}</SiteContext.Provider>;
 }
@@ -239,23 +323,13 @@ function App() {
 }
 
 function AppFrame() {
-  const { cafe, loading, error } = useSite();
+  const { cafe } = useSite();
   useEffect(() => {
     document.title = cafe?.name ? `${cafe.name} — Cafe ordering` : "Cafe ordering";
   }, [cafe?.name]);
   return (
     <>
       <Header />
-      {error && (
-        <div className="connection-strip" role="status">
-          <span>
-            <span className="connection-dot" /> Menu service unavailable
-          </span>
-          <span className="strip-detail">
-            {loading ? "Connecting…" : "Connect the backend to load this cafe’s menu."}
-          </span>
-        </div>
-      )}
       <main>
         <Routes>
           <Route path="/" element={<HomePage />} />
@@ -264,6 +338,7 @@ function AppFrame() {
           <Route path="/checkout" element={<CheckoutPage />} />
           <Route path="/track/:orderId?" element={<OrderTrackingPage />} />
           <Route path="/staff/login" element={<StaffLoginPage />} />
+          <Route path="/staff/signup" element={<StaffSignupPage />} />
           <Route path="/manager" element={<ManagerPage />} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="*" element={<NotFoundPage />} />
@@ -343,8 +418,59 @@ function Header() {
   );
 }
 
+function CafeSetupState() {
+  return (
+    <div className="empty-state section-wrap cafe-setup-state">
+      <span className="empty-state-mark"><Coffee size={25} /></span>
+      <div className="eyebrow"><span className="eyebrow-line" /> Cafe setup</div>
+      <h1>No active <em>cafes yet.</em></h1>
+      <p>A Super Admin needs to sign in and create or activate a cafe before its menu can be shown here.</p>
+      <Link className="button button-dark" to="/staff/login">Super Admin sign in <ArrowRight size={15} /></Link>
+    </div>
+  );
+}
+
+function CafeSelectionState() {
+  const { cafes, selectedCafeSlug, selectCafe } = useSite();
+  return (
+    <div className="empty-state section-wrap cafe-setup-state">
+      <span className="empty-state-mark"><Store size={25} /></span>
+      <div className="eyebrow"><span className="eyebrow-line" /> Choose a cafe</div>
+      <h1>Where are you <em>ordering from?</em></h1>
+      <p>Select one of the active cafes to see its current menu.</p>
+      <label className="cafe-selector">
+        <span>Cafe</span>
+        <select value={selectedCafeSlug} onChange={(event) => selectCafe(event.target.value)}>
+          <option value="">Select a cafe</option>
+          {cafes.map((entry) => <option value={entry.slug} key={entry.cafeId}>{entry.name}</option>)}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+function CafeSwitcher() {
+  const { cafes, selectedCafeSlug, selectCafe } = useSite();
+  const cart = useCart();
+  if (cafes.length < 2) return null;
+  return (
+    <div className="cafe-switcher" aria-label="Cafe selection">
+      <label className="cafe-selector">
+        <span>Ordering from</span>
+        <select value={selectedCafeSlug} onChange={(event) => {
+          cart.clear();
+          selectCafe(event.target.value);
+        }}>
+          {cafes.map((entry) => <option value={entry.slug} key={entry.cafeId}>{entry.name}</option>)}
+        </select>
+      </label>
+    </div>
+  );
+}
+
 function HomePage() {
-  const { cafe, categories, loading } = useSite();
+  const site = useSite();
+  const { cafe, categories, loading } = site;
   const navigate = useNavigate();
   const slug = cafe?.slug ?? appConfig.defaultCafeSlug;
   const menuItems = categories.flatMap((category) => category.items);
@@ -359,8 +485,28 @@ function HomePage() {
       .find((url) => url && url !== cafeImage) ??
     cafeImage;
 
+  if (site.discoveryLoading && site.publicCafeDiscovery && !site.cafes.length) {
+    return <div className="section-wrap discovery-state"><LoadingCard label="Finding available cafes" /></div>;
+  }
+  if (site.discoveryError) {
+    return <div className="section-wrap discovery-state"><ErrorCard message={site.discoveryError} onRetry={site.reload} /></div>;
+  }
+  if (site.publicCafeDiscovery && !site.cafes.length) {
+    return <CafeSetupState />;
+  }
+  if (site.requiresCafeSelection) {
+    return <CafeSelectionState />;
+  }
+  if (loading) {
+    return <div className="section-wrap discovery-state"><LoadingCard label="Loading cafe details" /></div>;
+  }
+  if (site.error) {
+    return <div className="section-wrap discovery-state"><ErrorCard message={site.error} onRetry={site.reload} /></div>;
+  }
+
   return (
     <>
+      <CafeSwitcher />
       <section className="hero">
         <div className="hero-backdrop">{cafeImage && <img src={cafeImage} alt="" />}</div>
         <div className="hero-content">
@@ -465,7 +611,8 @@ function HomePage() {
 }
 
 function MenuPage({ scanMode = false }: { scanMode?: boolean }) {
-  const { cafe, categories, loading, error, reload } = useSite();
+  const site = useSite();
+  const { cafe, categories, loading, error, reload } = site;
   const cart = useCart();
   const [searchParams] = useSearchParams();
   const tableCode = searchParams.get("table")?.trim() ?? "";
@@ -515,6 +662,25 @@ function MenuPage({ scanMode = false }: { scanMode?: boolean }) {
     return () => { active = false; };
   }, [cafe, cart.setTableCode, scanMode, tableCode]);
 
+  if (site.discoveryLoading && site.publicCafeDiscovery && !site.cafes.length) {
+    return <div className="section-wrap discovery-state"><LoadingCard label="Finding available cafes" /></div>;
+  }
+  if (site.discoveryError) {
+    return <div className="section-wrap discovery-state"><ErrorCard message={site.discoveryError} onRetry={site.reload} /></div>;
+  }
+  if (site.publicCafeDiscovery && !site.cafes.length) {
+    return <CafeSetupState />;
+  }
+  if (site.requiresCafeSelection) {
+    return <CafeSelectionState />;
+  }
+  if (loading) {
+    return <div className="section-wrap discovery-state"><LoadingCard label="Loading cafe menu" /></div>;
+  }
+  if (error) {
+    return <div className="section-wrap discovery-state"><ErrorCard message={error} onRetry={reload} /></div>;
+  }
+
   function addToBag(item: MenuItem) {
     cart.add(item);
     setAddedId(item.id);
@@ -523,6 +689,7 @@ function MenuPage({ scanMode = false }: { scanMode?: boolean }) {
 
   return (
     <div className="menu-page section-wrap">
+      <CafeSwitcher />
       <div className="menu-top">
         <div>
           <div className="eyebrow"><span className="eyebrow-line" /> The good stuff</div>
@@ -1109,6 +1276,14 @@ function ManagerPage() {
 }
 
 function AdminPage() {
+  return (
+    <RoleGuard role="SuperAdmin">
+      <AdminDashboard />
+    </RoleGuard>
+  );
+}
+
+function AdminDashboard() {
   const [cafes, setCafes] = useState<CafeSummary[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [settings, setSettings] = useState<CafeSettings>({
@@ -1237,7 +1412,6 @@ function AdminPage() {
   }
 
   return (
-    <RoleGuard role="SuperAdmin">
       <div className="dashboard-page admin-page section-wrap">
         <div className="dashboard-top">
           <div><div className="eyebrow"><span className="eyebrow-line" /> Platform workspace</div><h1>Cafe <em>settings.</em></h1><p>Manage platform-level cafe identity and regional defaults.</p></div>
@@ -1261,8 +1435,8 @@ function AdminPage() {
               {selectedId && <label className="settings-active"><input type="checkbox" checked={settings.isActive} onChange={(event) => setSettings({ ...settings, isActive: event.target.checked })} /><span><b>Cafe is active</b><small>Inactive cafes are not available to customers.</small></span></label>}
               <label className="field-label">Cafe description <span className="optional-label">optional</span><textarea value={settings.description ?? ""} onChange={(event) => setSettings({ ...settings, description: event.target.value })} maxLength={1000} rows={3} /></label>
               <div className="settings-row">
-                <label className="field-label">Logo image URL <span className="optional-label">optional</span><input type="url" value={settings.logoUrl ?? ""} onChange={(event) => setSettings({ ...settings, logoUrl: event.target.value })} /></label>
-                <label className="field-label">Cover image URL <span className="optional-label">optional</span><input type="url" value={settings.coverImageUrl ?? ""} onChange={(event) => setSettings({ ...settings, coverImageUrl: event.target.value })} /></label>
+                <label className="field-label">Logo image URL <span className="optional-label">optional</span><input type="text" value={settings.logoUrl ?? ""} onChange={(event) => setSettings({ ...settings, logoUrl: event.target.value })} placeholder="/images/logo.png or https://…" /></label>
+                <label className="field-label">Cover image URL <span className="optional-label">optional</span><input type="text" value={settings.coverImageUrl ?? ""} onChange={(event) => setSettings({ ...settings, coverImageUrl: event.target.value })} placeholder="/images/cover.jpg or https://…" /></label>
               </div>
               <label className="field-label">Promotional text <span className="optional-label">optional</span><textarea value={settings.promotionalText ?? ""} onChange={(event) => setSettings({ ...settings, promotionalText: event.target.value })} maxLength={240} rows={2} /></label>
               <div className="settings-info"><ShieldCheck size={16} /><span>Only cafe configuration is available here. Authorization is enforced by the backend, not this interface.</span></div>
@@ -1278,8 +1452,381 @@ function AdminPage() {
             cafeSlug={selectedCafe.slug}
           />
         )}
+        {selectedCafe && (
+          <MenuManagement
+            cafeId={selectedCafe.cafeId}
+            currency={selectedCafe.currency}
+          />
+        )}
+        <StaffApprovalManagement cafes={cafes} />
       </div>
-    </RoleGuard>
+  );
+}
+
+function MenuManagement({ cafeId, currency }: { cafeId: string; currency: string }) {
+  const [categories, setCategories] = useState<{ id: string; name: string; sortOrder: number }[]>([]);
+  const [items, setItems] = useState<AdminMenuItem[]>([]);
+  const [categoryName, setCategoryName] = useState("");
+  const [itemName, setItemName] = useState("");
+  const [itemDescription, setItemDescription] = useState("");
+  const [itemPrice, setItemPrice] = useState("");
+  const [itemImageUrl, setItemImageUrl] = useState("");
+  const [itemCategoryId, setItemCategoryId] = useState("");
+  const [itemAvailable, setItemAvailable] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadMenu = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [nextCategories, nextItems] = await Promise.all([
+        api.getAdminCategories(cafeId),
+        api.getAdminMenuItems(cafeId),
+      ]);
+      setCategories(nextCategories);
+      setItems(nextItems);
+      setItemCategoryId((current) =>
+        current && nextCategories.some((category) => category.id === current)
+          ? current
+          : nextCategories[0]?.id ?? "",
+      );
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load cafe menu management.");
+    } finally {
+      setLoading(false);
+    }
+  }, [cafeId]);
+
+  useEffect(() => { void loadMenu(); }, [loadMenu]);
+
+  async function createCategory(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setWorking(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await api.createAdminCategory(cafeId, {
+        name: categoryName.trim(),
+        sortOrder: categories.reduce((max, entry) => Math.max(max, entry.sortOrder), -1) + 1,
+      });
+      setCategories((current) => [...current, next].sort((a, b) => a.sortOrder - b.sortOrder));
+      setItemCategoryId((current) => current || next.id);
+      setCategoryName("");
+      setNotice(`Category “${next.name}” was saved to the cafe menu.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not create this menu category.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function createMenuItem(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const price = Number(itemPrice);
+    if (!Number.isFinite(price) || price < 0) {
+      setError("Enter a valid non-negative menu price.");
+      return;
+    }
+    if (!itemCategoryId) {
+      setError("Create or select a menu category first.");
+      return;
+    }
+    setWorking(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const created = await api.createAdminMenuItem(cafeId, {
+        categoryId: itemCategoryId,
+        name: itemName.trim(),
+        description: itemDescription.trim(),
+        price,
+        imageUrl: itemImageUrl.trim() || null,
+        isAvailable: itemAvailable,
+      });
+      setItems((current) => [...current, created]);
+      setItemName("");
+      setItemDescription("");
+      setItemPrice("");
+      setItemImageUrl("");
+      setItemAvailable(true);
+      setNotice(`Menu item “${created.name}” was saved to the cafe menu.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not create this menu item.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return (
+    <section className="menu-management">
+      <div className="table-management-heading">
+        <div><div className="eyebrow"><span className="eyebrow-line" /> SQL-backed catalog</div><h2>Menu <em>management.</em></h2><p>Only saved categories and items are displayed to customers.</p></div>
+        <button className="refresh-button" type="button" onClick={() => void loadMenu()} disabled={loading}><RefreshCw size={14} /> Refresh</button>
+      </div>
+      {error && <div className="form-error" role="alert">{error}</div>}
+      {notice && <div className="table-success" role="status">{notice}</div>}
+      {loading ? <LoadingCard label="Loading menu catalog" /> : (
+        <>
+          <div className="menu-management-layout">
+            <form className="catalog-form" onSubmit={createCategory}>
+              <h3>Add a category</h3>
+              <label className="field-label">Category name
+                <input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} required maxLength={100} />
+              </label>
+              <button className="button button-dark" disabled={working}>Save category <Plus size={14} /></button>
+            </form>
+            <form className="catalog-form" onSubmit={createMenuItem}>
+              <h3>Add a menu item</h3>
+              <label className="field-label">Category
+                <select value={itemCategoryId} onChange={(event) => setItemCategoryId(event.target.value)} required disabled={!categories.length}>
+                  <option value="">Select category</option>
+                  {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+                </select>
+              </label>
+              <label className="field-label">Item name<input value={itemName} onChange={(event) => setItemName(event.target.value)} required maxLength={120} /></label>
+              <label className="field-label">Description<textarea value={itemDescription} onChange={(event) => setItemDescription(event.target.value)} maxLength={1000} rows={2} /></label>
+              <div className="settings-row">
+                <label className="field-label">Price ({currency})<input type="number" min="0" step="0.01" value={itemPrice} onChange={(event) => setItemPrice(event.target.value)} required /></label>
+                <label className="field-label">Image URL <span className="optional-label">optional</span><input type="url" value={itemImageUrl} onChange={(event) => setItemImageUrl(event.target.value)} /></label>
+              </div>
+              <label className="settings-active"><input type="checkbox" checked={itemAvailable} onChange={(event) => setItemAvailable(event.target.checked)} /><span><b>Available to order</b><small>Availability is read from the database by customers.</small></span></label>
+              <button className="button button-dark" disabled={working || !categories.length}>Save menu item <Plus size={14} /></button>
+            </form>
+          </div>
+          <div className="catalog-current">
+            <h3>Current database menu</h3>
+            {!categories.length ? <p>No categories are configured. Add categories from this form.</p> : categories.map((category) => (
+              <section className="catalog-category" key={category.id}>
+                <h4>{category.name}</h4>
+                {items.filter((item) => item.categoryId === category.id).length === 0
+                  ? <p>No items in this category yet.</p>
+                  : items.filter((item) => item.categoryId === category.id).map((item) => (
+                    <div className="catalog-item" key={item.id}>
+                      <span><b>{item.name}</b><small>{item.description}</small></span>
+                      <span>{money(item.price, currency)} · {item.isAvailable ? "Available" : "Unavailable"}</span>
+                    </div>
+                  ))}
+              </section>
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function StaffApprovalManagement({ cafes }: { cafes: CafeSummary[] }) {
+  const [staff, setStaff] = useState<StaffAccount[]>([]);
+  const [pending, setPending] = useState<StaffAccount[]>([]);
+  const [cafeAssignments, setCafeAssignments] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [workingId, setWorkingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadStaff = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [allStaff, pendingStaff] = await Promise.all([
+        api.getAdminStaff(),
+        api.getPendingStaff(),
+      ]);
+      setStaff(allStaff);
+      setPending(pendingStaff);
+      setCafeAssignments((current) => {
+        const next = { ...current };
+        for (const applicant of pendingStaff) {
+          if (!next[applicant.id] || !cafes.some((cafe) => cafe.cafeId === next[applicant.id])) {
+            next[applicant.id] = applicant.cafeId ?? cafes[0]?.cafeId ?? "";
+          }
+        }
+        return next;
+      });
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load staff accounts.");
+    } finally {
+      setLoading(false);
+    }
+  }, [cafes]);
+
+  useEffect(() => { void loadStaff(); }, [loadStaff]);
+
+  async function setStaffActive(account: StaffAccount, isActive: boolean, cafeId = account.cafeId) {
+    if (account.role === "Manager" && !cafeId) {
+      setError("Select a cafe before assigning Manager access.");
+      return;
+    }
+    setWorkingId(account.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await api.updateStaffAccount(account.id, {
+        role: account.role,
+        cafeId: account.role === "SuperAdmin" ? null : cafeId,
+        isActive,
+      });
+      setStaff((current) => current.map((entry) => entry.id === updated.id ? updated : entry));
+      setPending((current) => current.filter((entry) => entry.id !== updated.id || !updated.isActive));
+      setNotice(updated.isActive ? `${updated.displayName} is approved and active as ${updated.role}.` : `${updated.displayName} is now inactive.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update this staff account.");
+    } finally {
+      setWorkingId(null);
+    }
+  }
+
+  return (
+    <section className="staff-management">
+      <div className="table-management-heading">
+        <div><div className="eyebrow"><span className="eyebrow-line" /> Staff access</div><h2>Applications & <em>accounts.</em></h2><p>New staff applications stay inactive until a Super Admin approves them.</p></div>
+        <button className="refresh-button" type="button" onClick={() => void loadStaff()} disabled={loading}><RefreshCw size={14} /> Refresh</button>
+      </div>
+      {error && <div className="form-error" role="alert">{error}</div>}
+      {notice && <div className="table-success" role="status">{notice}</div>}
+      {loading ? <LoadingCard label="Loading staff accounts" /> : (
+        <>
+          <h3 className="staff-list-title">Pending applications · {pending.length}</h3>
+          {!pending.length ? <p className="staff-empty">There are no pending staff applications.</p> : (
+            <div className="staff-account-list">
+              {pending.map((account) => (
+                <article className="staff-account-card" key={account.id}>
+                  <div className="staff-account-identity"><b>{account.displayName}</b><span>{account.email}</span>{account.mobileNumber && <span>{account.mobileNumber}</span>}</div>
+                  <label className="field-label">Assign Manager cafe
+                    <select value={cafeAssignments[account.id] ?? ""} onChange={(event) => setCafeAssignments((current) => ({ ...current, [account.id]: event.target.value }))} disabled={!cafes.length}>
+                      <option value="">Select cafe</option>
+                      {cafes.map((cafe) => <option value={cafe.cafeId} key={cafe.cafeId}>{cafe.name}</option>)}
+                    </select>
+                  </label>
+                  <button className="button button-dark" disabled={workingId === account.id || !cafes.length || !cafeAssignments[account.id]} onClick={() => void setStaffActive(account, true, cafeAssignments[account.id])}>
+                    {workingId === account.id ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />} Approve as Manager
+                  </button>
+                </article>
+              ))}
+            </div>
+          )}
+          <h3 className="staff-list-title">Staff accounts · {staff.length}</h3>
+          {!staff.length ? <p className="staff-empty">No staff accounts were returned.</p> : (
+            <div className="staff-account-list">
+              {staff.map((account) => (
+                <article className="staff-account-card staff-active-card" key={account.id}>
+                  <div className="staff-account-identity"><b>{account.displayName}</b><span>{account.email}</span>{account.mobileNumber && <span>{account.mobileNumber}</span>}</div>
+                  <span className="staff-account-role">{account.role}{account.role === "Manager" && account.cafeId ? ` · ${cafes.find((cafe) => cafe.cafeId === account.cafeId)?.name ?? account.cafeId}` : ""}</span>
+                  <span className={account.isActive ? "staff-status active" : "staff-status"}>{account.isActive ? "Active" : "Pending / inactive"}</span>
+                  {account.isActive && <button className="queue-secondary-action" type="button" disabled={workingId === account.id} onClick={() => void setStaffActive(account, false)}>Deactivate</button>}
+                  {!account.isActive && !pending.some((entry) => entry.id === account.id) && <button className="queue-secondary-action" type="button" disabled={workingId === account.id} onClick={() => void setStaffActive(account, true)}>Activate</button>}
+                </article>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function StaffSignupPage() {
+  const { cafes, discoveryLoading, discoveryError } = useSite();
+  const [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState("");
+  const [mobileNumber, setMobileNumber] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [cafeId, setCafeId] = useState("");
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [submitted, setSubmitted] = useState(false);
+
+  useEffect(() => {
+    if (!cafeId && cafes.length === 1) setCafeId(cafes[0].cafeId);
+  }, [cafeId, cafes]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+    if (password.length < 12) {
+      setError("Password must be at least 12 characters.");
+      return;
+    }
+    if (!cafeId) {
+      setError("Select the cafe you are applying to join.");
+      return;
+    }
+    setWorking(true);
+    setError(null);
+    try {
+      const application = await api.submitStaffApplication({
+        cafeId,
+        email: email.trim(),
+        displayName: displayName.trim(),
+        mobileNumber: mobileNumber.trim(),
+        password,
+      });
+      if (application.role !== "Manager" || application.isActive || application.cafeId !== cafeId) {
+        throw new Error("The server did not confirm a pending Manager application for the selected cafe.");
+      }
+      setPassword("");
+      setConfirmPassword("");
+      setSubmitted(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not submit the staff application.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  if (discoveryLoading) {
+    return <div className="section-wrap discovery-state"><LoadingCard label="Loading active cafes" /></div>;
+  }
+  if (discoveryError) {
+    return <div className="section-wrap discovery-state"><ErrorCard message={discoveryError} onRetry={() => window.location.reload()} /></div>;
+  }
+  if (!cafes.length) return <CafeSetupState />;
+
+  if (submitted) {
+    return (
+      <div className="empty-state section-wrap cafe-setup-state">
+        <span className="empty-state-mark"><CheckCircle2 size={25} /></span>
+        <div className="eyebrow"><span className="eyebrow-line" /> Application received</div>
+        <h1>Thanks for <em>applying.</em></h1>
+        <p>Your staff application is pending Super Admin approval. It will not be able to sign in until approved.</p>
+        <Link className="button button-dark" to="/staff/login">Staff sign in <ArrowRight size={15} /></Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="staff-login-page section-wrap">
+      <form className="staff-login-card staff-signup-card" onSubmit={submit}>
+        <span className="empty-state-mark"><ShieldCheck size={25} /></span>
+        <div className="eyebrow"><span className="eyebrow-line" /> Staff access request</div>
+        <h1>Apply to <em>join.</em></h1>
+        <p>Applications are reviewed by a Super Admin. Cafe access is assigned only after approval.</p>
+        <label className="field-label">Full Name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required maxLength={120} autoComplete="name" /></label>
+        <label className="field-label">Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} autoComplete="email" /></label>
+        <label className="field-label">Mobile Number<input type="tel" value={mobileNumber} onChange={(event) => setMobileNumber(event.target.value)} required maxLength={32} autoComplete="tel" /></label>
+        <label className="field-label">Cafe to join
+          <select value={cafeId} onChange={(event) => setCafeId(event.target.value)} required>
+            <option value="">Select cafe</option>
+            {cafes.map((cafe) => <option value={cafe.cafeId} key={cafe.cafeId}>{cafe.name}</option>)}
+          </select>
+        </label>
+        <label className="field-label">Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={12} autoComplete="new-password" /></label>
+        <label className="field-label">Confirm Password<input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required minLength={12} autoComplete="new-password" /></label>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <button className="button button-dark" disabled={working}>
+          {working ? <><LoaderCircle className="spin" size={16} /> Submitting…</> : <>Submit staff application <ArrowRight size={15} /></>}
+        </button>
+        <Link className="text-link" to="/staff/login">Already approved? Sign in</Link>
+        <small>Applications are always pending and cannot choose their own role or access level.</small>
+      </form>
+    </div>
   );
 }
 
@@ -1334,6 +1881,7 @@ function StaffLoginPage() {
         <button className="button button-dark" disabled={working}>
           {working ? <><LoaderCircle className="spin" size={16} /> Signing in…</> : <>Sign in securely <ArrowRight size={15} /></>}
         </button>
+        <Link className="text-link" to="/staff/signup">Need staff access? Apply here</Link>
         <Link className="text-link" to="/">Back to the cafe</Link>
         <small>Access is validated by the backend. This page only routes the signed-in role to its workspace.</small>
       </form>
@@ -1489,14 +2037,26 @@ function RoleGuard({ role, children }: { role: "Manager" | "SuperAdmin"; childre
   return <>{children}</>;
 }
 
+type ChatMessage = {
+  from: "customer" | "bot";
+  text: string;
+  chips?: ChatChip[];
+};
+
 function HelpWidget() {
-  const { cafe } = useSite();
+  const { cafe, categories } = useSite();
+  const cart = useCart();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
-  const [messages, setMessages] = useState<{ from: "customer" | "guide"; text: string }[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [help, setHelp] = useState<CafeHelpResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [localCategories, setLocalCategories] = useState<MenuCategory[]>([]);
+  const menuSlugRef = useRef<string | null>(null);
+  const messagesRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const openGuide = () => setOpen(true);
@@ -1525,48 +2085,121 @@ function HelpWidget() {
     return () => { active = false; };
   }, [cafe?.slug, open]);
 
+  // The engine needs menu items; fetch a local copy once if the site menu is empty.
+  useEffect(() => {
+    if (!open || !cafe?.slug) return;
+    if (menuSlugRef.current && menuSlugRef.current !== cafe.slug) {
+      menuSlugRef.current = null;
+      setLocalCategories([]);
+    }
+    if (categories.length > 0 || menuSlugRef.current === cafe.slug) return;
+    menuSlugRef.current = cafe.slug;
+    void api.getMenu(cafe.slug)
+      .then((response) => setLocalCategories(response.categories))
+      .catch(() => { menuSlugRef.current = null; });
+  }, [open, cafe?.slug, categories.length]);
+
+  const engineCategories = categories.length > 0 ? categories : localCategories;
+
+  function buildContext(): ChatContext {
+    return {
+      cafe,
+      categories: engineCategories,
+      cartLines: cart.lines,
+      tableCode: cart.tableCode,
+      faqAnswers: help?.answers ?? [],
+      orderExists: /^\/track(\/|$)/.test(location.pathname),
+    };
+  }
+
+  // Intro greeting the first time the panel is opened (not on every render).
+  useEffect(() => {
+    if (!open || messages.length > 0) return;
+    const intro = getChatReply("hi", buildContext());
+    setMessages([{ from: "bot", text: intro.text, chips: intro.chips }]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, cafe?.name]);
+
+  useEffect(() => {
+    const element = messagesRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [messages]);
+
+  function performActions(actions: ChatAction[]) {
+    const seen = new Set<string>();
+    for (const action of actions) {
+      const key = JSON.stringify(action);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (action.kind === "add-to-cart") {
+        const item = engineCategories
+          .flatMap((category) => category.items)
+          .find((entry) => entry.id === action.itemId);
+        if (!item || !item.isAvailable) continue;
+        for (let index = 0; index < Math.max(1, action.qty); index += 1) cart.add(item);
+      } else if (action.kind === "show-menu") {
+        navigate("/menu");
+      } else if (action.kind === "go-checkout") {
+        navigate("/checkout");
+      } else if (action.kind === "go-order") {
+        navigate(`/order/${encodeURIComponent(action.slug)}`);
+      } else if (action.kind === "set-table") {
+        cart.setTableCode(action.code);
+      } else if (action.kind === "track-order") {
+        navigate("/track");
+      }
+    }
+  }
+
+  function pushExchange(customerText: string, reply: ChatReply) {
+    setMessages((current) => [
+      ...current,
+      { from: "customer", text: customerText },
+      { from: "bot", text: reply.text, chips: reply.chips },
+    ]);
+  }
+
   function send(message: string) {
     const clean = message.trim();
     if (!clean) return;
-    const words = clean.toLocaleLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 2);
-    const match = help?.answers
-      .map((entry) => ({
-        entry,
-        score: words.reduce((score, word) => {
-          const text = `${entry.question} ${entry.answer}`.toLocaleLowerCase();
-          return score + (text.includes(word) ? 1 : 0);
-        }, 0),
-      }))
-      .sort((left, right) => right.score - left.score)[0];
-    const reply = match && match.score > 0
-      ? match.entry.answer
-      : "I couldn't find an answer in this cafe's published help. Please ask the cafe team directly.";
-    setMessages((current) => [
-      ...current,
-      { from: "customer", text: clean },
-      { from: "guide", text: reply },
-    ]);
+    const reply = getChatReply(clean, buildContext());
+    pushExchange(clean, reply);
     setQuestion("");
+    performActions(reply.actions ?? []);
   }
+
+  function handleChip(chip: ChatChip) {
+    const reply = getChatReply(chip.label, buildContext());
+    pushExchange(chip.label, reply);
+    performActions([chip.action, ...(reply.actions ?? [])]);
+  }
+
+  const lastMessage = messages[messages.length - 1];
+  const lastChips = lastMessage && lastMessage.from === "bot" ? lastMessage.chips : undefined;
 
   return (
     <div className="help-widget">
       {open && (
-        <section className="help-panel" aria-label="Order guide">
-          <div className="help-panel-head"><span className="help-avatar"><Coffee size={16} /></span><div><b>{help?.cafeName ?? cafe?.name ?? "Order guide"}</b><small>Published cafe help</small></div><button onClick={() => setOpen(false)} aria-label="Close order guide"><X size={18} /></button></div>
-          <div className="help-messages" aria-live="polite">
-            {loading && <p className="help-message">Loading published help…</p>}
-            {!cafe?.slug && <p className="help-message">Cafe details are unavailable, so published help cannot be loaded.</p>}
+        <section className="help-panel" aria-label="Order assistant">
+          <div className="help-panel-head"><span className="help-avatar"><Coffee size={16} /></span><div><b>{help?.cafeName ?? cafe?.name ?? "Order assistant"}</b><small>Order assistant</small></div><button onClick={() => setOpen(false)} aria-label="Close order assistant"><X size={18} /></button></div>
+          <div className="help-messages" ref={messagesRef} aria-live="polite">
+            {loading && <p className="help-message">Loading cafe help…</p>}
+            {!cafe?.slug && <p className="help-message">Cafe details are unavailable, so the live menu can't be loaded.</p>}
             {error && <p className="help-message" role="alert">{error}</p>}
-            {!loading && !error && help?.answers.length === 0 && <p className="help-message">This cafe has not published help answers yet. Please ask the cafe team directly.</p>}
             {messages.map((message, index) => <p className={message.from === "customer" ? "help-message user-message" : "help-message"} key={`${index}-${message.text}`}>{message.text}</p>)}
-            {help && help.answers.length > 0 && <div className="help-quick">{help.answers.slice(0, 3).map((entry) => <button key={entry.question} onClick={() => send(entry.question)}>{entry.question}</button>)}</div>}
+            {lastChips && lastChips.length > 0 && (
+              <div className="help-quick">
+                {lastChips.map((chip) => (
+                  <button type="button" key={chip.label} onClick={() => handleChip(chip)}>{chip.label}</button>
+                ))}
+              </div>
+            )}
           </div>
           <form className="help-input" onSubmit={(event) => { event.preventDefault(); send(question); }}>
-            <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about your order…" aria-label="Ask the order guide" />
+            <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about the menu, prices or ordering…" aria-label="Ask the order assistant" />
             <button aria-label="Send message" disabled={!question.trim()}><Send size={16} /></button>
           </form>
-          <div className="help-footnote">Published cafe guidance · Not an AI chatbot</div>
+          <div className="help-footnote">Order assistant · answers from the live menu</div>
         </section>
       )}
       <button className="help-trigger" onClick={() => setOpen((value) => !value)} aria-label={open ? "Close help" : "Open order help"}>

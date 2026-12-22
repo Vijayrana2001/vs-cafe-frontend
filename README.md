@@ -33,8 +33,9 @@ Cafe name, description, promotional text, logo, cover image, menu, pricing, avai
 | `/track/:orderId` | Customer order status, server ETA, and live updates |
 | `/track` | Enter an order reference to open tracking |
 | `/staff/login` | Backend-backed staff sign-in; routes Manager and Super Admin sessions to their workspaces |
+| `/staff/signup` | Staff application with name, email, mobile, password confirmation, and selected cafe; approval required |
 | `/manager` | Manager order queue/status/ETA and SQL-backed cafe table QR creation/printing |
-| `/admin` | Super Admin cafe/platform configuration and cafe table QR creation/printing |
+| `/admin` | Super Admin cafe configuration, staff application approval, menu catalog, and table QR management |
 
 The order guide loads published cafe FAQ answers from the backend. It is not a generative AI chatbot and does not invent cafe or order information.
 
@@ -45,6 +46,7 @@ The frontend is wired to the backend contract below. API paths are relative to `
 ### Public cafe and ordering
 
 - `GET /public/cafes/{cafeSlug}` → `{ id, cafeId, slug, name, currency, timeZone, description?, logoUrl?, coverImageUrl?, promotionalText? }`. Cafe-specific branding and imagery are SQL-backed and may be absent.
+- `GET /public/cafes` → active-only `CafeSummary[]`; the frontend selects the only active cafe automatically or asks the customer to choose when multiple cafes are active. An empty response shows a setup state rather than a sample cafe.
 - `GET /public/cafes/{cafeSlug}/menu` → `{ categories: [{ id, name, items: [{ id, name, description, price, imageUrl, isAvailable }] }] }`
 - `GET /public/cafes/{cafeSlug}/tables/{tableCode}` → `{ cafeId, cafeSlug, tableCode, tableNumber }`; scanned table codes are checked against the selected cafe before being added to an order.
 - `GET /public/cafes/{cafeSlug}/help` → `{ cafeName, answers: [{ question, answer }] }`; the order guide uses only answers published for that cafe.
@@ -68,6 +70,9 @@ The backend creates the payment session. Stripe uses its HTTPS `checkoutUrl`; Ra
 - Super Admin (`role: SuperAdmin`): `GET /admin/cafes` → raw `CafeSummary[]`, each `{ cafeId, slug, name, currency, timeZone, isActive }`; `POST /admin/cafes` accepts `{ name, currency, timeZone }` and returns one `CafeSummary` (the server creates the ID and normalized slug); `GET /admin/cafes/{cafeId}/settings` returns the SQL-backed cafe settings including `isActive`; and `PUT /admin/cafes/{cafeId}/settings` accepts `{ name, currency, timeZone, isActive, description?, logoUrl?, coverImageUrl?, promotionalText? }`.
 - Cafe table management: `GET /admin/cafes/{cafeId}/tables` returns the raw table array; `POST /admin/cafes/{cafeId}/tables` accepts `{ code, number }` and returns one table. `CafeTableDto` is `{ id, cafeId, code, number, isActive }`; inactive rows are included. `code` and integer `number` must each be unique per cafe, including inactive records. QR links are constructed from the frontend origin as `/order/{slug}?table={tableCode}` and generated from these API records; no local table samples are used.
 - Customer registration: `POST /auth/register` accepts `{ email, displayName, password }` and returns the backend's login-token response shape. Customer/staff passwords must be at least 12 characters. Guest ordering remains available; customer registration is not currently exposed in this UI.
+- Staff application: `POST /auth/staff-applications` accepts `{ cafeId, email, displayName, mobileNumber, password }` and returns an inactive Manager application. There is no role picker. Applications cannot sign in until a Super Admin approves and activates them. The first Super Admin is bootstrapped by the backend, never chosen through public signup.
+- Super Admin staff management: `GET /admin/staff` and `GET /admin/staff/pending` return `StaffAccountDto[]` with `{ id, email, displayName, mobileNumber?, role, cafeId, isActive }`; `PATCH /admin/staff/{userId}` accepts `{ role, cafeId, isActive }`. The UI approves pending applications as Manager for a selected cafe and can activate/deactivate staff.
+- Super Admin catalog management: `GET|POST /admin/cafes/{cafeId}/categories` use `{ name, sortOrder }` and return `{ id, name, sortOrder }`; `GET|POST /admin/cafes/{cafeId}/menu-items` use `{ categoryId, name, description, price, imageUrl, isAvailable }` and return the persisted menu item. Cafe-specific menu forms begin empty; customers see only data saved by an administrator.
 
 The frontend checks the JWT's `role` claim to improve navigation only. It does not authorize requests or issue tokens. Every API endpoint must enforce authorization and cafe tenancy on the server.
 

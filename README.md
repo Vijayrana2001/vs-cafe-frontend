@@ -7,7 +7,7 @@ A responsive React storefront and cafe operations interface. Cafe identity and m
 Requirements: Node.js 20 or newer and npm.
 
 ```powershell
-cd "C:\VS Cafe\Frontend"
+cd "C:\VS-Cafe\vs-cafe-frontend"
 npm install
 Copy-Item .env.example .env.local
 npm run dev

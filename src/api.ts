@@ -13,14 +13,17 @@ import type {
   CafeSummary,
   CafeTable,
   CafeTableContext,
+  PublicTable,
   AdminMenuItem,
   CreateOrderRequest,
   MenuResponse,
   Order,
   OrderStatus,
   OrderStatusChanged,
+  PaymentMethod,
   PaymentProvider,
   PaymentSession,
+  UpiPaymentIntent,
   StaffLoginResponse,
   StaffAccount,
   StaffApplicationResult,
@@ -151,6 +154,8 @@ export const api = {
     request<Cafe>(`/public/cafes/${encodeURIComponent(slug)}`),
   getMenu: (slug: string) =>
     request<MenuResponse>(`/public/cafes/${encodeURIComponent(slug)}/menu`),
+  getActiveTables: (slug: string) =>
+    request<PublicTable[]>(`/public/cafes/${encodeURIComponent(slug)}/tables`, {}, null),
   getTableContext: (slug: string, tableCode: string) =>
     request<CafeTableContext>(
       `/public/cafes/${encodeURIComponent(slug)}/tables/${encodeURIComponent(tableCode)}`,
@@ -162,6 +167,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  lookupOrder: (orderNumber: string, phone: string) =>
+    request<Order>("/public/orders/lookup", {
+      method: "POST",
+      body: JSON.stringify({ orderNumber, phone }),
+    }, null),
   getOrder: (orderId: string) =>
     request<Order>(
       `/orders/${encodeURIComponent(orderId)}`,
@@ -250,6 +260,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ provider }),
     }, guestAccessToken),
+
+  getUpiIntent: (orderId: string) =>
+    request<UpiPaymentIntent>(
+      `/manager/orders/${encodeURIComponent(orderId)}/payments/upi-intent`,
+      { method: "GET" },
+    ),
+
+  confirmCounterPayment: (
+    orderId: string,
+    body: { method: PaymentMethod; amount?: number; transactionReference?: string; note?: string },
+  ) =>
+    request<Order>(`/manager/orders/${encodeURIComponent(orderId)}/payments/confirm`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };
 
 export async function connectToOrderHub(

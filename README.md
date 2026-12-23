@@ -48,9 +48,10 @@ The frontend is wired to the backend contract below. API paths are relative to `
 - `GET /public/cafes/{cafeSlug}` → `{ id, cafeId, slug, name, currency, timeZone, description?, logoUrl?, coverImageUrl?, promotionalText? }`. Cafe-specific branding and imagery are SQL-backed and may be absent.
 - `GET /public/cafes` → active-only `CafeSummary[]`; the frontend selects the only active cafe automatically or asks the customer to choose when multiple cafes are active. An empty response shows a setup state rather than a sample cafe.
 - `GET /public/cafes/{cafeSlug}/menu` → `{ categories: [{ id, name, items: [{ id, name, description, price, imageUrl, isAvailable }] }] }`
+- `GET /public/cafes/{cafeSlug}/tables` → active-only `{ code, number }[]`; shows which dine-in tables are currently available.
 - `GET /public/cafes/{cafeSlug}/tables/{tableCode}` → `{ cafeId, cafeSlug, tableCode, tableNumber }`; scanned table codes are checked against the selected cafe before being added to an order.
 - `GET /public/cafes/{cafeSlug}/help` → `{ cafeName, answers: [{ question, answer }] }`; the order guide uses only answers published for that cafe.
-- `POST /cafes/{cafeSlug}/orders` (guest order; bearer optional), body `{ tableCode?, customerName, customerPhone?, items: [{ menuItemId, quantity }], notes? }` → order DTO. For guest orders, the response additionally includes `{ guestAccessToken, guestTokenExpiresAt }`.
+- `POST /cafes/{cafeSlug}/orders` (guest order; bearer optional), body `{ tableCode?, customerName, customerPhone?, items: [{ menuItemId, quantity }], notes? }` → order DTO. `tableCode` is optional: omit it for take-away orders (`tableId` is null, `tableNumber` is 0); when provided, it must match an active table of the cafe. For guest orders, the response additionally includes `{ guestAccessToken, guestTokenExpiresAt }`.
 - `GET /orders/{orderId}` → order DTO, authorized by the backend for the owner/customer; guest tracking sends the order-scoped guest bearer token.
 - `GET /me/orders` (bearer required) → signed-in customer's orders (not currently used by this UI)
 

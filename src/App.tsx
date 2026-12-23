@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  Banknote,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -78,10 +79,13 @@ import type {
   MenuCategory,
   MenuItem,
   Order,
+  PublicTable,
   OrderStatus,
   OrderStatusChanged,
+  PaymentMethod,
   PaymentProvider,
   PaymentSession,
+  UpiPaymentIntent,
   AdminMenuItem,
   StaffAccount,
 } from "./types";
@@ -645,6 +649,8 @@ function MenuPage({ scanMode = false }: { scanMode?: boolean }) {
   const site = useSite();
   const { cafe, categories, loading, error, reload } = site;
   const cart = useCart();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const tableCode = searchParams.get("table")?.trim() ?? "";
   const [activeCategory, setActiveCategory] = useState("all");
@@ -652,6 +658,7 @@ function MenuPage({ scanMode = false }: { scanMode?: boolean }) {
   const [verifiedTable, setVerifiedTable] = useState<CafeTableContext | null>(null);
   const [tableLoading, setTableLoading] = useState(false);
   const [tableError, setTableError] = useState<string | null>(null);
+  const [activeTables, setActiveTables] = useState<PublicTable[]>([]);
   const visibleCategories =
     activeCategory === "all"
       ? categories
@@ -682,16 +689,25 @@ function MenuPage({ scanMode = false }: { scanMode?: boolean }) {
         setVerifiedTable(table);
         cart.setTableCode(table.tableCode);
       })
-      .catch((cause: unknown) => {
+      .catch(() => {
         if (!active) return;
         cart.setTableCode("");
-        setTableError(cause instanceof Error ? cause.message : "Could not verify this table QR.");
+        setTableError("This table is not available — tables may be full right now. You can still order take away.");
       })
       .finally(() => {
         if (active) setTableLoading(false);
       });
     return () => { active = false; };
   }, [cafe, cart.setTableCode, scanMode, tableCode]);
+
+  useEffect(() => {
+    if (!scanMode || !cafe) return;
+    let active = true;
+    void api.getActiveTables(cafe.slug)
+      .then((tables) => { if (active) setActiveTables(tables); })
+      .catch(() => { if (active) setActiveTables([]); });
+    return () => { active = false; };
+  }, [cafe, scanMode]);
 
   if (site.discoveryLoading && site.publicCafeDiscovery && !site.cafes.length) {
     return <div className="section-wrap discovery-state"><LoadingCard label="Finding available cafes" /></div>;
@@ -734,11 +750,46 @@ function MenuPage({ scanMode = false }: { scanMode?: boolean }) {
         )}
       </div>
       {scanMode && (
-        <div className="table-banner">
+        <div className={tableError ? "table-banner table-banner-alert" : "table-banner"}>
           <span className="table-banner-icon"><QrCode size={18} /></span>
-          <div>
-            <b>{tableLoading ? "Verifying table QR…" : verifiedTable ? `Table ${verifiedTable.tableNumber}` : tableCode ? "Table QR unavailable" : "Order for here or to go"}</b>
-            <small>{tableLoading ? "Checking this code with the cafe." : tableError ?? (verifiedTable ? "Your verified table is attached to this order." : "Scan the QR at your table to link it to your order.")}</small>
+          <div className="table-banner-content">
+            <b>{tableLoading ? "Verifying table QR…" : verifiedTable ? `Table ${verifiedTable.tableNumber}` : tableCode ? "Table unavailable" : "Dine in or take away"}</b>
+            <small>{tableLoading ? "Checking this code with the cafe." : tableError ?? (verifiedTable ? "Your verified table is attached to this order." : "Scan the QR at your table, choose a table below, or order take away.")}</small>
+            {!tableCode && (
+              <div className="service-mode">
+                <span className="service-mode-chip selected"><ShoppingBag size={13} /> Take away — no table</span>
+                {activeTables.length > 0 ? (
+                  <div className="service-mode-tables">
+                    <span>Dine in — choose your table:</span>
+                    {activeTables.map((table) => (
+                      <button
+                        key={table.code}
+                        type="button"
+                        className="service-table-chip"
+                        onClick={() => navigate(`${location.pathname}?table=${encodeURIComponent(table.code)}`)}
+                      >
+                        Table {table.number} · {table.code}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="service-mode-note">No tables available right now — take away is ready to order.</span>
+                )}
+              </div>
+            )}
+            {tableError && (
+              <button
+                type="button"
+                className="button button-dark service-fallback"
+                onClick={() => {
+                  cart.setTableCode("");
+                  setTableError(null);
+                  navigate(location.pathname);
+                }}
+              >
+                Continue with take away <ArrowRight size={14} />
+              </button>
+            )}
           </div>
           {verifiedTable && <Check size={17} className="table-check" />}
         </div>
@@ -957,14 +1008,18 @@ function CheckoutPage() {
             <label className="field-label">A note for our team <span className="optional-label">optional</span>
               <textarea value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={500} placeholder="Anything we should know?" rows={3} />
             </label>
-            {tableCode && <div className="checkout-table"><QrCode size={16} /> Ordering for table <b>{tableCode}</b></div>}
+            {tableCode ? (
+              <div className="checkout-table"><QrCode size={16} /> Ordering for table <b>{tableCode}</b></div>
+            ) : (
+              <div className="checkout-table"><ShoppingBag size={16} /> <b>Take away</b> — no table attached</div>
+            )}
 
             <div className="form-section-title payment-title"><span>02</span><h2>How would you like to pay?</h2></div>
             <div className="payment-options">
               <label className={provider === "Counter" ? "payment-option selected" : "payment-option"}>
                 <input type="radio" name="payment" value="Counter" checked={provider === "Counter"} onChange={() => setProvider("Counter")} disabled={Boolean(createdOrderId)} />
                 <span className="payment-icon"><Coffee size={18} /></span>
-                <span><b>At the counter</b><small>Pay when you collect</small></span>
+                <span><b>Pay at counter</b><small>Cash or UPI — confirmed by staff</small></span>
                 {provider === "Counter" && <CheckCircle2 size={17} className="payment-check" />}
               </label>
               <label className={provider === "Razorpay" ? "payment-option selected" : "payment-option"}>
@@ -1017,6 +1072,115 @@ function CheckoutPage() {
           <p className="summary-note">Any applicable taxes or fees are confirmed by the cafe before payment.</p>
         </aside>
       </div>
+    </div>
+  );
+}
+
+function CounterPaymentPanel({
+  order,
+  currency,
+  onPaid,
+}: {
+  order: Order;
+  currency?: string;
+  onPaid: (order: Order) => void;
+}) {
+  const [mode, setMode] = useState<PaymentMethod | null>(null);
+  const [amount, setAmount] = useState(String(order.total));
+  const [reference, setReference] = useState("");
+  const [note, setNote] = useState("");
+  const [intent, setIntent] = useState<UpiPaymentIntent | null>(null);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function openUpi() {
+    setMode("Upi");
+    setError(null);
+    setWorking(true);
+    try {
+      const next = await api.getUpiIntent(order.id);
+      setIntent(next);
+      setAmount(String(next.amount));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not create the UPI payment request.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function confirm(method: PaymentMethod) {
+    setWorking(true);
+    setError(null);
+    try {
+      const parsedAmount = amount.trim() ? Number(amount) : undefined;
+      const updated = await api.confirmCounterPayment(order.id, {
+        method,
+        amount: parsedAmount && Number.isFinite(parsedAmount) ? parsedAmount : undefined,
+        transactionReference: reference.trim() || undefined,
+        note: note.trim() || undefined,
+      });
+      onPaid(updated);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not confirm the payment.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return (
+    <div className="counter-pay">
+      <div className="counter-pay-head">
+        <div className="counter-pay-left">
+          <span className="counter-pay-title">Collect payment</span>
+          <span className="counter-pay-sub">Cash or UPI · {money(order.total, currency)}</span>
+        </div>
+        <div className="counter-pay-modes">
+          <button type="button" className={mode === "Cash" ? "counter-mode active" : "counter-mode"} onClick={() => { setMode(mode === "Cash" ? null : "Cash"); setError(null); }}>
+            <Banknote size={14} /> Cash
+          </button>
+          <button type="button" className={mode === "Upi" ? "counter-mode active" : "counter-mode"} onClick={() => { if (mode === "Upi") { setMode(null); } else { void openUpi(); } }}>
+            <QrCode size={14} /> UPI
+          </button>
+        </div>
+      </div>
+
+      {mode === "Cash" && (
+        <div className="counter-pay-form">
+          <label className="field field-compact"><span>Amount received</span><input type="number" min="0" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+          <label className="field field-compact"><span>Note (optional)</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. exact cash" /></label>
+          <button type="button" className="button button-dark counter-confirm" disabled={working} onClick={() => void confirm("Cash")}>
+            {working ? <><LoaderCircle className="spin" size={15} /> Saving…</> : <><Check size={15} /> Confirm cash received</>}
+          </button>
+        </div>
+      )}
+
+      {mode === "Upi" && (
+        <div className="counter-pay-form">
+          {intent ? (
+            <div className="upi-intent">
+              <div className="upi-qr" aria-label={`UPI QR for ${intent.orderNumber}`}>
+                <QRCodeSVG value={intent.upiUri} size={180} marginSize={2} bgColor="#ffffff" fgColor="#1a1410" />
+              </div>
+              <div className="upi-intent-meta">
+                <b>{intent.payeeName}</b>
+                <span className="upi-vpa">{intent.vpa}</span>
+                <span>{money(intent.amount, intent.currency)} · {intent.orderNumber}</span>
+                <a className="text-link" href={intent.upiUri}>Open UPI app <ArrowRight size={13} /></a>
+              </div>
+            </div>
+          ) : (
+            <div className="track-loading">{working ? <><LoaderCircle className="spin" size={16} /> Generating UPI QR…</> : <span>UPI details unavailable.</span>}</div>
+          )}
+          <label className="field field-compact"><span>UPI transaction ID / UTR <b className="req">*</b></span><input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Enter UTR from customer's payment" /></label>
+          <label className="field field-compact"><span>Note (optional)</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. paid by GPay" /></label>
+          <button type="button" className="button button-dark counter-confirm" disabled={working || !reference.trim()} onClick={() => void confirm("Upi")}>
+            {working ? <><LoaderCircle className="spin" size={15} /> Saving…</> : <><Check size={15} /> Confirm UPI payment</>}
+          </button>
+        </div>
+      )}
+
+      {error && <div className="form-error" role="alert">{error}</div>}
+      <p className="counter-pay-note"><ShieldCheck size={13} /> Manager confirmation only. This marks the order as placed.</p>
     </div>
   );
 }
@@ -1138,7 +1302,9 @@ function OrderTrackingPage() {
             {order.items.map((item, index) => (
               <div className="tracking-item" key={`${item.menuItemId}-${index}`}><span>{String(item.quantity).padStart(2, "0")} × {item.name}</span><b>{money(item.lineTotal, cafe?.currency)}</b></div>
             ))}
-            {order.tableNumber && <div className="tracking-table"><QrCode size={15} /> Table {order.tableNumber}</div>}
+            <div className="tracking-table">
+              {order.tableNumber ? <><QrCode size={15} /> Table {order.tableNumber}</> : <><ShoppingBag size={15} /> Take away</>}
+            </div>
           </div>
         </div>
       ) : null}
@@ -1148,19 +1314,49 @@ function OrderTrackingPage() {
 }
 
 function TrackLookupPage() {
-  const [orderId, setOrderId] = useState("");
+  const [orderNumber, setOrderNumber] = useState("");
+  const [phone, setPhone] = useState("");
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setWorking(true);
+    setError(null);
+    try {
+      const order = await api.lookupOrder(orderNumber.trim(), phone.trim());
+      if (order.guestAccessToken) {
+        storeGuestAccessToken(order.id, order.guestAccessToken, order.guestTokenExpiresAt);
+      }
+      navigate(`/track/${encodeURIComponent(order.id)}`);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "We could not find that order.";
+      try {
+        const parsed = JSON.parse(message) as { detail?: string };
+        setError(parsed.detail || message);
+      } catch {
+        setError(message);
+      }
+    } finally {
+      setWorking(false);
+    }
+  }
+
   return (
     <div className="empty-state section-wrap track-lookup">
       <span className="empty-state-mark"><Clock3 size={25} /></span>
       <div className="eyebrow"><span className="eyebrow-line" /> Stay in the loop</div>
       <h1>Track your <em>order.</em></h1>
-      <p>Open the tracking link from your order confirmation, or enter your order reference below.</p>
-      <form className="lookup-form" onSubmit={(event) => { event.preventDefault(); if (orderId.trim()) navigate(`/track/${encodeURIComponent(orderId.trim())}`); }}>
-        <label className="visually-hidden" htmlFor="order-reference">Order reference</label>
-        <input id="order-reference" value={orderId} onChange={(event) => setOrderId(event.target.value)} required placeholder="Order reference" />
-        <button className="button button-dark">Find my order <ArrowRight size={15} /></button>
+      <p>Enter your order number and the phone number you used at checkout to follow your order live.</p>
+      <form className="lookup-form" onSubmit={submit}>
+        <label className="visually-hidden" htmlFor="order-number">Order number</label>
+        <input id="order-number" value={orderNumber} onChange={(event) => setOrderNumber(event.target.value)} required placeholder="Order number (ORD...)" />
+        <label className="visually-hidden" htmlFor="order-phone">Phone number</label>
+        <input id="order-phone" value={phone} onChange={(event) => setPhone(event.target.value)} type="tel" required placeholder="Phone number" />
+        <button className="button button-dark" disabled={working}>{working ? "Finding…" : "Find my order"} <ArrowRight size={15} /></button>
       </form>
+      {error && <p className="lookup-error">{error}</p>}
       <Link className="text-link" to="/menu">Back to the menu</Link>
     </div>
   );
@@ -1250,7 +1446,7 @@ function ManagerPage() {
           <div className="stats-live"><span><span className="live-dot is-muted" /> Queue refresh</span><b>{lastUpdated ? lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—"}</b></div>
         </div>
         <div className="queue-heading"><div><h2>Order queue</h2><p>Status and estimates update on customer tracking pages.</p></div>
-          <label className="select-wrap"><span className="visually-hidden">Filter by status</span><select value={filter} onChange={(event) => setFilter(event.target.value as OrderStatus | "All")}><option value="All">All orders</option>{(["Placed", "Preparing", "Ready", "Completed"] as OrderStatus[]).map((status) => <option value={status} key={status}>{statusLabel(status)}</option>)}</select><ChevronDown size={15} /></label>
+          <label className="select-wrap"><span className="visually-hidden">Filter by status</span><select value={filter} onChange={(event) => setFilter(event.target.value as OrderStatus | "All")}><option value="All">All orders</option>{(["PendingPayment", "PaymentFailed", "Placed", "Preparing", "Ready", "Completed"] as OrderStatus[]).map((status) => <option value={status} key={status}>{statusLabel(status)}</option>)}</select><ChevronDown size={15} /></label>
         </div>
         {error && <div className="form-error dashboard-error" role="alert">{error}</div>}
         {!orders.length && !error ? (
@@ -1264,7 +1460,14 @@ function ManagerPage() {
                   <span><b>{order.customerName}</b>{order.customerPhone && <small>{order.customerPhone}</small>}</span>
                   {order.notes && <p><b>Order note</b> {order.notes}</p>}
                 </div>
-                <div className="queue-card-main"><div className="queue-items">{order.items.map((item, index) => <span key={`${item.menuItemId}-${index}`}><b>{item.quantity}×</b> {item.name}</span>)}</div><div className="queue-total">{money(order.total, cafe?.currency)}{order.tableNumber && <small>Table {order.tableNumber}</small>}</div></div>
+                <div className="queue-card-main"><div className="queue-items">{order.items.map((item, index) => <span key={`${item.menuItemId}-${index}`}><b>{item.quantity}×</b> {item.name}</span>)}</div><div className="queue-total">{money(order.total, cafe?.currency)}<small>{order.tableNumber ? `Table ${order.tableNumber}` : "Take away"}</small></div></div>
+                {(order.status === "PendingPayment" || order.status === "PaymentFailed") && (
+                  <CounterPaymentPanel
+                    order={order}
+                    currency={cafe?.currency}
+                    onPaid={(updated) => setOrders((current) => current.map((o) => o.id === updated.id ? updated : o))}
+                  />
+                )}
                 <div className="queue-card-bottom">
                   <span className="queue-eta"><Clock3 size={14} /> ETA: {order.estimatedReadyAt ? formatTime(order.estimatedReadyAt, cafe?.timeZone) : "Not set"}</span>
                   <div className="queue-actions">

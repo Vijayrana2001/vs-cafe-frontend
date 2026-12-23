@@ -8,6 +8,16 @@ export type OrderStatus =
   | "PaymentFailed";
 
 export type PaymentProvider = "Razorpay" | "Stripe";
+export type PaymentMethod = "Cash" | "Upi";
+
+export interface UpiPaymentIntent {
+  vpa: string;
+  payeeName: string;
+  upiUri: string;
+  amount: number;
+  currency: string;
+  orderNumber: string;
+}
 
 export interface Cafe {
   id: string;
@@ -43,6 +53,11 @@ export interface MenuCategory {
 
 export interface MenuResponse {
   categories: MenuCategory[];
+}
+
+export interface PublicTable {
+  code: string;
+  number: number;
 }
 
 export interface CafeTableContext {

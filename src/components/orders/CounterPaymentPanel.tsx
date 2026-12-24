@@ -56,39 +56,40 @@ export function CounterPaymentPanel({
     }
   }
 
+  const busy = <><LoaderCircle className="spin" size={15} /> Saving…</>;
+
   return (
     <div className="counter-pay">
       <div className="counter-pay-head">
         <div className="counter-pay-left">
           <span className="counter-pay-title">Collect payment</span>
-          <span className="counter-pay-sub">Cash or UPI · {money(order.total, currency)}</span>
+          <span className="counter-pay-sub">Amount due <b>{money(order.total, currency)}</b></span>
         </div>
         <div className="counter-pay-modes">
-          <button type="button" className={mode === "Cash" ? "counter-mode active" : "counter-mode"} onClick={() => { setMode(mode === "Cash" ? null : "Cash"); setError(null); }}>
-            <Banknote size={14} /> Cash
+          <button type="button" aria-pressed={mode === "Cash"} className={mode === "Cash" ? "counter-mode active" : "counter-mode"} onClick={() => { setMode(mode === "Cash" ? null : "Cash"); setError(null); }}>
+            <Banknote size={15} /> Cash
           </button>
-          <button type="button" className={mode === "Upi" ? "counter-mode active" : "counter-mode"} onClick={() => { if (mode === "Upi") { setMode(null); } else { void openUpi(); } }}>
-            <QrCode size={14} /> UPI
+          <button type="button" aria-pressed={mode === "Upi"} className={mode === "Upi" ? "counter-mode active" : "counter-mode"} onClick={() => { if (mode === "Upi") { setMode(null); } else { void openUpi(); } }}>
+            <QrCode size={15} /> UPI
           </button>
         </div>
       </div>
 
       {mode === "Cash" && (
         <div className="counter-pay-form">
-          <label className="field field-compact"><span>Amount received</span><input type="number" min="0" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
-          <label className="field field-compact"><span>Note (optional)</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. exact cash" /></label>
-          <button type="button" className="button button-dark counter-confirm" disabled={working} onClick={() => void confirm("Cash")}>
-            {working ? <><LoaderCircle className="spin" size={15} /> Saving…</> : <><Check size={15} /> Confirm cash received</>}
-          </button>
+          <div className="counter-fields">
+            <label className="field field-compact"><span>Amount received</span><input type="number" min="0" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+            <label className="field field-compact"><span>Note (optional)</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. exact cash" /></label>
+          </div>
         </div>
       )}
 
       {mode === "Upi" && (
-        <div className="counter-pay-form">
+        <div className="counter-pay-form counter-pay-upi">
           {intent ? (
             <div className="upi-intent">
               <div className="upi-qr" aria-label={`UPI QR for ${intent.orderNumber}`}>
-                <QRCodeSVG value={intent.upiUri} size={180} marginSize={2} bgColor="#ffffff" fgColor="#1a1410" />
+                <QRCodeSVG value={intent.upiUri} size={160} marginSize={2} bgColor="#ffffff" fgColor="#1a1410" />
               </div>
               <div className="upi-intent-meta">
                 <b>{intent.payeeName}</b>
@@ -100,16 +101,28 @@ export function CounterPaymentPanel({
           ) : (
             <div className="track-loading">{working ? <><LoaderCircle className="spin" size={16} /> Generating UPI QR…</> : <span>UPI details unavailable.</span>}</div>
           )}
-          <label className="field field-compact"><span>UPI transaction ID / UTR <b className="req">*</b></span><input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Enter UTR from customer's payment" /></label>
-          <label className="field field-compact"><span>Note (optional)</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. paid by GPay" /></label>
-          <button type="button" className="button button-dark counter-confirm" disabled={working || !reference.trim()} onClick={() => void confirm("Upi")}>
-            {working ? <><LoaderCircle className="spin" size={15} /> Saving…</> : <><Check size={15} /> Confirm UPI payment</>}
-          </button>
+          <div className="counter-fields counter-fields-stack">
+            <label className="field field-compact"><span>UPI transaction ID / UTR <b className="req">*</b></span><input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Enter UTR from customer's payment" /></label>
+            <label className="field field-compact"><span>Note (optional)</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. paid by GPay" /></label>
+          </div>
         </div>
       )}
 
       {error && <div className="form-error" role="alert">{error}</div>}
-      <p className="counter-pay-note"><ShieldCheck size={13} /> Manager confirmation only. This marks the order as placed.</p>
+
+      <div className="counter-pay-foot">
+        <p className="counter-pay-note"><ShieldCheck size={14} /> Manager confirmation only. This marks the order as placed.</p>
+        {mode === "Cash" && (
+          <button type="button" className="button button-dark counter-confirm" disabled={working} onClick={() => void confirm("Cash")}>
+            {working ? busy : <><Check size={15} /> Confirm cash received</>}
+          </button>
+        )}
+        {mode === "Upi" && (
+          <button type="button" className="button button-dark counter-confirm" disabled={working || !reference.trim()} onClick={() => void confirm("Upi")}>
+            {working ? busy : <><Check size={15} /> Confirm UPI payment</>}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
